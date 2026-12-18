@@ -4,11 +4,11 @@
 Mednaffe is licensed under the GNU GENERAL PUBLIC LICENSE version 3.
 See: /licenses/mednaffe-0.9.3/COPYING
 
-This build of Mednaffe uses libraries (statically-linked) and resources
-from various free sofware / open source projects.
+This build of Mednaffe uses shared libraries (DLL files) and resources
+from various free and open source projects.
 
-Most of them are been modified by MXE (M cross environment) <http://mxe.cc/>
-in order to cross compile statically-linked executables.
+The DLL files are included with the program. Keep them in the same folder
+as mednaffe.exe.
 
 Libraries used (with their respectives licenses) are:
 

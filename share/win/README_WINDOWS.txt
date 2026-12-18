@@ -15,4 +15,5 @@ Two features were added:
    Right-click a game to add it to the Favorites list.
 2) Three profiles for controller configurations.
 
-This is a static build. See NOTICE.txt for license details.
+This package includes mednaffe.exe and the 46 DLL files that it needs.
+Keep all files in the same folder. See NOTICE.txt for license details.
