@@ -3,6 +3,7 @@ mednaffe_SOURCES=about.c about.h\
 bios.c bios.h\
 logbook.c logbook.h\
 mainwindow.c mainwindow.h\
+inputprofiles.c inputprofiles.h\
 manager.c manager.h\
 mednaffe.c \
 medprocess.c medprocess.h\

@@ -41,6 +41,7 @@ struct _MedProcessClass {
 
 struct _MedProcessPrivate {
   GString* buffer;
+  GString* err_buffer;
 };
 
 
@@ -62,18 +63,20 @@ med_process_get_conf_path (MedProcess* self)
   if (self->MedConfPath == NULL)
   {
 #ifdef G_OS_WIN32
-    self->MedConfPath = g_strconcat (self->MedBaseDir, "\\mednafen.cfg", NULL);
+    gchar* dir = win32_get_process_directory ();
+
+    if (dir == NULL)
+      return NULL;
+
+    self->MedConfPath = g_strconcat (dir, "\\mednafen.cfg", NULL);
+    g_free(dir);
 #else
-    self->MedBaseDir = g_strdup (getenv ("MEDNAFEN_HOME"));
+    const gchar* mh = g_getenv ("MEDNAFEN_HOME");
 
-    if (self->MedBaseDir == NULL)
-    {
-      self->MedBaseDir = g_strdup (g_get_home_dir());
-      self->MedConfPath = g_strconcat (self->MedBaseDir, "/.mednafen/mednafen.cfg", NULL);
-    }
+    if (mh == NULL)
+      self->MedConfPath = g_strconcat (g_get_home_dir (), "/.mednafen/mednafen.cfg", NULL);
     else
-      self->MedConfPath = g_strconcat (self->MedBaseDir, "/mednafen.cfg", NULL);
-
+      self->MedConfPath = g_strconcat (mh, "/mednafen.cfg", NULL);
 #endif
   }
 
@@ -85,8 +88,6 @@ med_process_get_conf_path (MedProcess* self)
     self->MedVersion = NULL;
     g_free (self->MedConfPath);
     self->MedConfPath = NULL;
-    g_free (self->MedBaseDir);
-    self->MedBaseDir = NULL;
     g_object_unref (file);
 
     return NULL;
@@ -103,6 +104,9 @@ med_process_read_conf (MedProcess* self)
 
   g_hash_table_remove_all (self->table);
 
+  g_free (self->MedVersion);
+  self->MedVersion = NULL;
+
   GFile* file = med_process_get_conf_path (self);
 
   if (!file)
@@ -114,13 +118,16 @@ med_process_read_conf (MedProcess* self)
 
   fis = g_file_read (file, NULL, NULL);
 
-  if (fis)
-    dis = g_data_input_stream_new ((GInputStream*) fis);
-  else return;
+  if (fis == NULL)
+  {
+    g_object_unref (file);
+    return;
+  }
 
-  if (dis)
-    line = g_data_input_stream_read_line (dis, NULL, NULL, NULL);
-  else return;
+  dis = g_data_input_stream_new ((GInputStream*) fis);
+  g_object_unref (file);
+
+  line = g_data_input_stream_read_line (dis, NULL, NULL, NULL);
 
   if (line)
   {
@@ -146,7 +153,12 @@ med_process_read_conf (MedProcess* self)
       if (line[0] != ';')
       {
         gchar **elem = g_strsplit (line, " ", 2);
-        g_hash_table_insert (self->table, elem[0], elem[1]);
+
+        if (elem[1] != NULL)
+          g_hash_table_insert (self->table, elem[0], elem[1]);
+        else
+          g_free (elem[0]);
+
         g_free(elem);
       }
     }
@@ -155,7 +167,6 @@ med_process_read_conf (MedProcess* self)
 
   g_object_unref (dis);
   g_object_unref (fis);
-  g_object_unref (file);
 }
 
 
@@ -167,26 +178,53 @@ med_process_process_line (MedProcess* self,
                           GIOCondition condition,
                           const gchar* stream_name)
 {
-  if (condition != G_IO_IN)
-    return FALSE;
-
   MedProcessPrivate* priv = med_process_get_instance_private (self);
+  GString* buffer;
 
-  gchar c[1] = {0};
-  gsize pos;
+  if (g_strcmp0 (stream_name, "stderr") == 0)
+    buffer = priv->err_buffer;
+  else
+    buffer = priv->buffer;
 
-  g_io_channel_read_chars (channel, c, 1, &pos, NULL);
-  g_string_append_c (priv->buffer, c[0]);
-
-  if (c[0] == '\n')
+  if (condition & G_IO_IN)
   {
-    if (g_utf8_validate (priv->buffer->str, -1, NULL))
-      g_signal_emit (self, med_process_signals[MED_PROCESS_EXEC_OUTPUT_SIGNAL], 0, priv->buffer->str, stream_name);
+    gchar c = 0;
+    gsize pos = 0;
+    GIOStatus status;
 
-    g_string_erase (priv->buffer, 0, -1);
+    status = g_io_channel_read_chars (channel, &c, 1, &pos, NULL);
+
+    if ((status == G_IO_STATUS_NORMAL) && (pos == 1))
+    {
+      g_string_append_c (buffer, c);
+
+      if (c == '\n')
+      {
+        if (g_utf8_validate (buffer->str, -1, NULL))
+          g_signal_emit (self, med_process_signals[MED_PROCESS_EXEC_OUTPUT_SIGNAL], 0, buffer->str, stream_name);
+
+        g_string_truncate (buffer, 0);
+      }
+
+      return TRUE;
+    }
+
+    if (status == G_IO_STATUS_AGAIN)
+      return TRUE;
+
+    if (status != G_IO_STATUS_EOF)
+      return FALSE;
   }
 
-  return TRUE;
+  if (buffer->len > 0)
+  {
+    if (g_utf8_validate (buffer->str, -1, NULL))
+      g_signal_emit (self, med_process_signals[MED_PROCESS_EXEC_OUTPUT_SIGNAL], 0, buffer->str, stream_name);
+
+    g_string_truncate (buffer, 0);
+  }
+
+  return FALSE;
 }
 
 
@@ -200,6 +238,17 @@ io_func (GIOChannel* channel,
   return med_process_process_line ((MedProcess*)self, channel, condition, "stdout");
 }
 
+
+static gboolean
+io_err_func (GIOChannel* channel,
+             GIOCondition condition,
+             gpointer self)
+{
+  g_return_val_if_fail (channel != NULL, FALSE);
+
+  return med_process_process_line ((MedProcess*)self, channel, condition, "stderr");
+}
+
 #endif
 
 static void
@@ -211,17 +260,83 @@ child_watch_func (GPid pid,
   MedProcessPrivate* priv = med_process_get_instance_private (mp);
 
   g_spawn_close_pid (pid);
-  g_string_erase (priv->buffer, 0, -1);
+  g_string_truncate (priv->buffer, 0);
+  g_string_truncate (priv->err_buffer, 0);
   g_signal_emit (mp, med_process_signals[MED_PROCESS_EXEC_EMU_ENDED_SIGNAL], 0, status);
 }
 
 
-void
+#ifdef G_OS_WIN32
+static gchar*
+med_process_quote_arg (const gchar* arg)
+{
+  GString* out = g_string_new ("\"");
+  const gchar* p = arg;
+  guint backslashes = 0;
+
+  while (*p)
+  {
+    if (*p == '\\')
+    {
+      backslashes++;
+      p++;
+    }
+    else if (*p == '"')
+    {
+      for (guint i = 0; i < (backslashes * 2) + 1; i++)
+        g_string_append_c (out, '\\');
+
+      g_string_append_c (out, '"');
+      backslashes = 0;
+      p++;
+    }
+    else
+    {
+      for (guint i = 0; i < backslashes; i++)
+        g_string_append_c (out, '\\');
+
+      g_string_append_c (out, *p);
+      backslashes = 0;
+      p++;
+    }
+  }
+
+  for (guint i = 0; i < backslashes * 2; i++)
+    g_string_append_c (out, '\\');
+
+  g_string_append_c (out, '"');
+
+  return g_string_free (out, FALSE);
+}
+
+
+static gchar*
+med_process_build_win_command (gchar** command)
+{
+  GString* line = g_string_new (NULL);
+
+  for (guint i = 0; command[i] != NULL; i++)
+  {
+    gchar* quoted = med_process_quote_arg (command[i]);
+
+    if (i > 0)
+      g_string_append_c (line, ' ');
+
+    g_string_append (line, quoted);
+    g_free (quoted);
+  }
+
+  return g_string_free (line, FALSE);
+}
+#endif
+
+
+gboolean
 med_process_exec_emu (MedProcess* self,
                       gchar** command)
 {
-  g_return_if_fail (self != NULL);
-  g_return_if_fail (command != NULL);
+  g_return_val_if_fail (self != NULL, FALSE);
+  g_return_val_if_fail (command != NULL, FALSE);
 
 
 #ifdef G_OS_WIN32
@@ -233,68 +348,86 @@ med_process_exec_emu (MedProcess* self,
   si.cb = sizeof(STARTUPINFOW);
   ZeroMemory (&pi, sizeof(PROCESS_INFORMATION));
 
-  gchar* command_win = g_strjoinv (" ", command);
+  gchar* command_win = med_process_build_win_command (command);
   gunichar2* command_win_utf16 = g_utf8_to_utf16 (command_win, -1, NULL, NULL, NULL);
 
-  CreateProcessW (NULL, command_win_utf16, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-
-  g_free (command_win_utf16);
   g_free (command_win);
 
-  g_child_watch_add (pi.hProcess, (GChildWatchFunc)child_watch_func, self);
+  if (command_win_utf16 == NULL)
+    return FALSE;
+
+  BOOL created = CreateProcessW (NULL, command_win_utf16, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+
+  g_free (command_win_utf16);
+
+  if (!created)
+    return FALSE;
+
+  g_child_watch_add_full (G_PRIORITY_DEFAULT, pi.hProcess, child_watch_func,
+                          g_object_ref (self), g_object_unref);
   CloseHandle (pi.hThread);
+
+  return TRUE;
 #else
 
-  GPid child_pid;
-  gint standard_output;
+  GPid child_pid = 0;
+  gint standard_output = -1;
+  gint standard_error = -1;
   GIOChannel* output;
+  GIOChannel* error_output;
 
-  g_spawn_async_with_pipes (NULL,
-                            command,
-                            NULL,
-                            G_SPAWN_DO_NOT_REAP_CHILD,
-                            NULL,
-                            NULL,
-                            &child_pid,
-                            NULL,
-                            &standard_output,
-                            NULL,
-                            NULL);
+  if (!g_spawn_async_with_pipes (NULL,
+                                 command,
+                                 NULL,
+                                 G_SPAWN_DO_NOT_REAP_CHILD,
+                                 NULL,
+                                 NULL,
+                                 &child_pid,
+                                 NULL,
+                                 &standard_output,
+                                 &standard_error,
+                                 NULL))
+    return FALSE;
 
   output = g_io_channel_unix_new (standard_output);
+  error_output = g_io_channel_unix_new (standard_error);
 
   g_io_channel_set_encoding(output, NULL, NULL);
   g_io_channel_set_flags (output, G_IO_FLAG_NONBLOCK, NULL);
+  g_io_channel_set_close_on_unref (output, TRUE);
+  g_io_channel_set_encoding(error_output, NULL, NULL);
+  g_io_channel_set_flags (error_output, G_IO_FLAG_NONBLOCK, NULL);
+  g_io_channel_set_close_on_unref (error_output, TRUE);
 
-  g_io_add_watch (output, G_IO_IN | G_IO_HUP, io_func, self);
-  g_child_watch_add_full (G_PRIORITY_DEFAULT_IDLE, child_pid, child_watch_func, self, NULL);
+  g_io_add_watch_full (output, G_PRIORITY_DEFAULT, G_IO_IN | G_IO_HUP, io_func,
+                       g_object_ref (self), g_object_unref);
+  g_io_add_watch_full (error_output, G_PRIORITY_DEFAULT, G_IO_IN | G_IO_HUP, io_err_func,
+                       g_object_ref (self), g_object_unref);
+  g_child_watch_add_full (G_PRIORITY_DEFAULT_IDLE, child_pid, child_watch_func,
+                          g_object_ref (self), g_object_unref);
 
   g_io_channel_unref (output);
+  g_io_channel_unref (error_output);
+
+  return TRUE;
 
 #endif
 }
 
 
 MedProcess*
-med_process_new (gchar* path)
+med_process_new (void)
 {
   MedProcess *self = (MedProcess*) g_object_new (med_process_get_type(), NULL);
 
   gboolean b = FALSE;
 #ifdef G_OS_WIN32
-  self->MedBaseDir = path;
+  gchar *bin =  g_find_program_in_path ("mednafen.exe");
 
-  if (self->MedBaseDir == NULL)
-  {
-    gchar* bin =  g_find_program_in_path ("mednafen.exe");
-    if (bin != NULL)
-      self->MedExePath = g_strconcat("\"", bin, "\"", NULL);
+  if (bin != NULL)
+    self->MedExePath = g_strdup (bin);
 
-    g_free (bin);
-  }
-  else
-    self->MedExePath = g_strconcat("\"", self->MedBaseDir, "\\mednafen.exe\"", NULL);
-
+  g_free (bin);
 #else
   self->MedExePath = g_find_program_in_path ("mednafen");
 #endif
@@ -303,7 +436,9 @@ med_process_new (gchar* path)
 #ifdef G_OS_WIN32
     GFile* test = med_process_get_conf_path (self);
 
-    gchar* com = g_strconcat(self->MedExePath, " --help", NULL);
+    gchar* quoted_path = med_process_quote_arg (self->MedExePath);
+    bin = g_strconcat (quoted_path, " --help", NULL);
+    g_free (quoted_path);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -312,30 +447,31 @@ med_process_new (gchar* path)
     si.cb = sizeof(STARTUPINFOW);
     ZeroMemory (&pi, sizeof(PROCESS_INFORMATION));
 
-    gunichar2* command_win_utf16 = g_utf8_to_utf16 (com, -1, NULL, NULL, NULL);
+    gunichar2* command_win_utf16 = g_utf8_to_utf16 (bin, -1, NULL, NULL, NULL);
 
-    b = CreateProcessW (NULL, command_win_utf16, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (command_win_utf16 != NULL)
+      b = CreateProcessW (NULL, command_win_utf16, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
 
-    DWORD ret = WaitForSingleObject (pi.hProcess, 2500);
+    g_free (command_win_utf16);
 
     if (b)
     {
+      DWORD ret = WaitForSingleObject (pi.hProcess, 2500);
+
       CloseHandle (pi.hProcess);
       CloseHandle (pi.hThread);
-    }
 
-    if (ret != WAIT_OBJECT_0)
-      b = FALSE;
+      if (ret != WAIT_OBJECT_0)
+        b = FALSE;
+    }
 
     if (test != NULL)
       g_object_unref (test);
-    else
-      Sleep (2500);
 
-    g_free (com);
+    g_free (bin);
 #else
-    gchar* stdout;
-    gchar* stderr;
+    gchar* stdout = NULL;
+    gchar* stderr = NULL;
 
     gchar *cl = g_shell_quote (self->MedExePath);
     b = g_spawn_command_line_sync (cl, &stdout, &stderr, NULL, NULL);
@@ -365,10 +501,10 @@ med_process_finalize (GObject* obj)
   g_free (self->MedVersion);
   g_free (self->MedExePath);
   g_free (self->MedConfPath);
-  g_free (self->MedBaseDir);
 
   g_hash_table_unref (self->table);
   g_string_free (priv->buffer, TRUE);
+  g_string_free (priv->err_buffer, TRUE);
 
   G_OBJECT_CLASS (med_process_parent_class)->finalize (obj);
 }
@@ -382,10 +518,10 @@ med_process_init (MedProcess* self)
   self->MedVersion = NULL;
   self->MedExePath = NULL;
   self->MedConfPath = NULL;
-  self->MedBaseDir = NULL;
 
   self->table = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
   priv->buffer = g_string_sized_new (512);
+  priv->err_buffer = g_string_sized_new (512);
 }
 
 

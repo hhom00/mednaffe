@@ -30,6 +30,7 @@
 G_BEGIN_DECLS
 
 typedef struct _PanedList PanedList;
+typedef gboolean (*PanedListFavoriteCheck) (const gchar* path, gpointer user_data);
 
 struct _PanedList {
   GtkPaned parent_instance;
@@ -39,10 +40,13 @@ GType paned_list_get_type (void) G_GNUC_CONST;
 PanedList* paned_list_new (void);
 
 void paned_list_fill_list (PanedList* self, GtkComboBox* combo, GtkTreeIter* iter);
+void paned_list_fill_favorites (PanedList* self, gchar** paths, gsize length, gboolean select);
 void paned_list_show_filters (PanedList* self, gboolean b);
 void paned_list_show_screens (PanedList* self, gboolean b);
 void paned_list_request_launch (PanedList* self);
 void paned_list_selection_nav (PanedList* self, gint direction, GtkMovementStep step);
+void paned_list_set_favorites_mode (PanedList* self, gboolean b);
+void paned_list_set_favorite_check (PanedList* self, PanedListFavoriteCheck check, gpointer user_data);
 
 G_END_DECLS
 

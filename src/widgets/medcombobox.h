@@ -38,6 +38,7 @@ struct _MedComboBox {
 
 GType med_combo_box_get_type (void) G_GNUC_CONST;
 MedComboBox* med_combo_box_new (void);
+const gchar* med_combo_box_get_label (MedComboBox* self);
 
 G_END_DECLS
 

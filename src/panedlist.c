@@ -38,6 +38,7 @@ struct _PanedListClass {
 struct _PanedListPrivate {
   gulong handler_id;
   gchar* selected;
+  gchar* selected_display;
   gchar* filters;
   gboolean filters_header;
   GtkTreeView* treeview;
@@ -47,6 +48,11 @@ struct _PanedListPrivate {
   GtkCellRenderer* renderer;
   PanedImage* panedimage;
   gboolean showing_screens;
+  gboolean favorites_mode;
+  PanedListFavoriteCheck favorite_check;
+  gpointer favorite_check_data;
+  gchar* screenshot_path_a;
+  gchar* screenshot_path_b;
 };
 
 
@@ -56,6 +62,8 @@ enum  {
   PANED_LIST_ITEM_SELECTED_SIGNAL,
   PANED_LIST_LAUNCHED_SIGNAL,
   PANED_LIST_FOCUS_SIGNAL,
+  PANED_LIST_FAVORITE_ADD_SIGNAL,
+  PANED_LIST_FAVORITE_REMOVE_SIGNAL,
   PANED_LIST_NUM_SIGNALS
 };
 
@@ -90,11 +98,23 @@ paned_list_selection_changed (GtkTreeSelection* _sender,
     g_free (priv->selected);
     priv->selected = str3;
 
-    paned_image_set_images (priv->panedimage, str2);
-    g_free(str2);
+    g_free (priv->selected_display);
+    priv->selected_display = str2;
+
+    paned_image_set_images (priv->panedimage, priv->selected_display);
 
     g_signal_emit (pl, paned_list_signals[PANED_LIST_ITEM_SELECTED_SIGNAL], 0, str);
-    g_free(str);
+    g_free (str);
+  }
+  else
+  {
+    g_free (priv->selected);
+    priv->selected = NULL;
+
+    g_free (priv->selected_display);
+    priv->selected_display = NULL;
+
+    paned_image_clear (priv->panedimage);
   }
 }
 
@@ -145,7 +165,8 @@ paned_list_row_double_clicked (GtkTreeView* sender,
   PanedList* pl = self;
   PanedListPrivate* priv = paned_list_get_instance_private (pl);
 
-  g_signal_emit (pl, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
+  if (priv->selected != NULL)
+    g_signal_emit (pl, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
 }
 
 
@@ -160,9 +181,11 @@ paned_list_key_press (GtkWidget* sender,
   PanedList* pl = self;
   PanedListPrivate* priv = paned_list_get_instance_private (pl);
 
-  if (event->keyval == 65293)
+  if ((event->keyval == GDK_KEY_Return) || (event->keyval == GDK_KEY_KP_Enter))
   {
-    g_signal_emit (pl, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
+    if ((priv->selected != NULL) && (priv->selected[0] != '\0'))
+      g_signal_emit (pl, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
+
     return TRUE;
   }
 
@@ -221,10 +244,15 @@ static guint
 paned_list_scan_dir (PanedList* self,
                      const gchar* path,
                      GSList* filters,
-                     gboolean recursive)
+                     gboolean recursive,
+                     gint depth)
 {
   g_return_val_if_fail (self != NULL, 0);
   g_return_val_if_fail (path != NULL, 0);
+
+  /* Stop a loop made by a symlink or a junction. */
+  if (depth > 64)
+    return 0;
 
   PanedListPrivate* priv = paned_list_get_instance_private (self);
 
@@ -258,7 +286,7 @@ paned_list_scan_dir (PanedList* self,
     }
 
     if ((g_file_test (path2, G_FILE_TEST_IS_DIR)) && (recursive))
-      i += paned_list_scan_dir (self, path2, filters, recursive);
+      i += paned_list_scan_dir (self, path2, filters, recursive, depth + 1);
 
     g_free (path2);
   }
@@ -270,7 +298,7 @@ paned_list_scan_dir (PanedList* self,
 
 
 static void
-select_first (PanedList* self)
+select_first (PanedList* self, gboolean grab_focus)
 {
   g_return_if_fail (self != NULL);
 
@@ -280,7 +308,8 @@ select_first (PanedList* self)
   if (gtk_tree_model_get_iter_first ((GtkTreeModel*) priv->games_store, &iter))
     gtk_tree_selection_select_iter (priv->games_selection, &iter);
 
-  gtk_widget_grab_focus ((GtkWidget*) priv->treeview);
+  if (grab_focus)
+    gtk_widget_grab_focus ((GtkWidget*) priv->treeview);
 }
 
 
@@ -293,6 +322,9 @@ paned_list_show_screens (PanedList* self, gboolean b)
 
   gtk_widget_set_visible ((GtkWidget*)priv->panedimage, b);
   priv->showing_screens = b;
+
+  if ((b) && (priv->selected_display != NULL))
+    paned_image_set_images (priv->panedimage, priv->selected_display);
 }
 
 
@@ -302,7 +334,9 @@ paned_list_request_launch (PanedList* self)
   g_return_if_fail (self != NULL);
 
   PanedListPrivate* priv = paned_list_get_instance_private (self);
-  g_signal_emit (self, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
+
+  if ((priv->selected != NULL) && (priv->selected[0] != '\0'))
+    g_signal_emit (self, paned_list_signals[PANED_LIST_LAUNCHED_SIGNAL], 0, priv->selected);
 }
 
 
@@ -421,6 +455,14 @@ paned_list_fill_list (PanedList* self,
     gtk_list_store_clear (priv->games_store);
     g_signal_handler_unblock (priv->games_selection, priv->handler_id);
 
+    g_free (priv->selected);
+    priv->selected = NULL;
+
+    g_free (priv->selected_display);
+    priv->selected_display = NULL;
+
+    paned_image_clear (priv->panedimage);
+
     g_signal_emit (self, paned_list_signals[PANED_LIST_FILLED_SIGNAL], 0, 0);
     return;
   }
@@ -432,6 +474,14 @@ paned_list_fill_list (PanedList* self,
                                         GTK_SORT_ASCENDING);
 
   gtk_list_store_clear (priv->games_store);
+
+  g_free (priv->selected);
+  priv->selected = NULL;
+
+  g_free (priv->selected_display);
+  priv->selected_display = NULL;
+
+  paned_image_clear (priv->panedimage);
 
   g_free (priv->filters);
 
@@ -453,16 +503,22 @@ paned_list_fill_list (PanedList* self,
   GSList* list = paned_list_get_filters (self);
   paned_image_set_paths (priv->panedimage, path_img_a, path_img_b);
 
-  guint i = paned_list_scan_dir (self, path, list, recursive);
+  g_free (priv->screenshot_path_a);
+  priv->screenshot_path_a = g_strdup (path_img_a);
+
+  g_free (priv->screenshot_path_b);
+  priv->screenshot_path_b = g_strdup (path_img_b);
+
+  guint i = paned_list_scan_dir (self, path, list, recursive, 0);
   g_signal_emit (self, paned_list_signals[PANED_LIST_FILLED_SIGNAL], 0, i);
 
   g_slist_free_full (list, (GDestroyNotify) g_pattern_spec_free);
   paned_list_show_filters (self, priv->filters_header);
 
-  gtk_tree_view_column_clicked (priv->games_column);
+  gtk_tree_sortable_set_sort_column_id (GTK_TREE_SORTABLE (priv->games_store), 0, GTK_SORT_ASCENDING);
   g_signal_handler_unblock (priv->games_selection, priv->handler_id);
 
-  select_first (self);
+  select_first (self, TRUE);
 
   paned_list_set_position (self, path_img_a, path_img_b, vpos, hpos);
 
@@ -472,6 +528,242 @@ paned_list_fill_list (PanedList* self,
   g_free (path_img_b);
   g_free (path_img_a);
   g_free (path);
+}
+
+
+void
+paned_list_fill_favorites (PanedList* self,
+                           gchar** paths,
+                           gsize length,
+                           gboolean select)
+{
+  g_return_if_fail (self != NULL);
+
+  PanedListPrivate* priv = paned_list_get_instance_private (self);
+
+  gchar* keep = g_strdup (priv->selected);
+
+  g_signal_handler_block (priv->games_selection, priv->handler_id);
+
+  gtk_tree_sortable_set_sort_column_id (GTK_TREE_SORTABLE (priv->games_store),
+                                        GTK_TREE_SORTABLE_UNSORTED_SORT_COLUMN_ID,
+                                        GTK_SORT_ASCENDING);
+
+  gtk_list_store_clear (priv->games_store);
+
+  g_free (priv->selected);
+  priv->selected = NULL;
+
+  g_free (priv->selected_display);
+  priv->selected_display = NULL;
+
+  paned_image_clear (priv->panedimage);
+
+  guint n_items = 0;
+
+  if (paths != NULL)
+  {
+    for (gsize i = 0; i < length; i++)
+    {
+      if ((paths[i] == NULL) || (paths[i][0] == '\0'))
+        continue;
+
+      GtkTreeIter iter;
+      gchar* name = g_path_get_basename (paths[i]);
+      gchar* display = paned_list_hide_ext (name);
+
+      gtk_list_store_append (priv->games_store, &iter);
+      gtk_list_store_set (priv->games_store, &iter, 0, name, 1, display, 2, paths[i], -1);
+      n_items++;
+
+      g_free (display);
+      g_free (name);
+    }
+  }
+
+  gtk_tree_view_column_set_attributes (priv->games_column, priv->renderer, "text", 1, NULL);
+
+  gtk_tree_sortable_set_sort_column_id (GTK_TREE_SORTABLE (priv->games_store), 0, GTK_SORT_ASCENDING);
+
+  g_signal_handler_unblock (priv->games_selection, priv->handler_id);
+
+  g_signal_emit (self, paned_list_signals[PANED_LIST_FILLED_SIGNAL], 0, n_items);
+
+  const gchar* path_a = (priv->screenshot_path_a != NULL) ? priv->screenshot_path_a : "";
+  const gchar* path_b = (priv->screenshot_path_b != NULL) ? priv->screenshot_path_b : "";
+
+  paned_image_set_paths (priv->panedimage, path_a, path_b);
+
+  gboolean found = FALSE;
+
+  if ((select) && (keep != NULL))
+  {
+    GtkTreeIter iter;
+    gboolean valid = gtk_tree_model_get_iter_first ((GtkTreeModel*) priv->games_store, &iter);
+
+    while (valid)
+    {
+      gchar* file = NULL;
+      gtk_tree_model_get ((GtkTreeModel*) priv->games_store, &iter, 2, &file, -1);
+
+      if (g_strcmp0 (file, keep) == 0)
+      {
+        gtk_tree_selection_select_iter (priv->games_selection, &iter);
+        gtk_widget_grab_focus ((GtkWidget*) priv->treeview);
+        found = TRUE;
+        g_free (file);
+        break;
+      }
+
+      g_free (file);
+      valid = gtk_tree_model_iter_next ((GtkTreeModel*) priv->games_store, &iter);
+    }
+  }
+
+  g_free (keep);
+
+  if ((select) && (!found))
+    select_first (self, TRUE);
+
+  if ((path_a[0] != '\0') || (path_b[0] != '\0'))
+    paned_list_show_screens (self, priv->showing_screens);
+}
+
+
+void
+paned_list_set_favorites_mode (PanedList* self, gboolean b)
+{
+  g_return_if_fail (self != NULL);
+
+  PanedListPrivate* priv = paned_list_get_instance_private (self);
+
+  priv->favorites_mode = b;
+
+  if (b)
+    gtk_tree_view_column_set_title (priv->games_column, "Favorites");
+}
+
+
+void
+paned_list_set_favorite_check (PanedList* self,
+                               PanedListFavoriteCheck check,
+                               gpointer user_data)
+{
+  g_return_if_fail (self != NULL);
+
+  PanedListPrivate* priv = paned_list_get_instance_private (self);
+
+  priv->favorite_check = check;
+  priv->favorite_check_data = user_data;
+}
+
+
+static void
+paned_list_favorite_add_activated (GtkMenuItem* sender,
+                                   gpointer self)
+{
+  g_return_if_fail (self != NULL);
+  g_return_if_fail (sender != NULL);
+
+  PanedList* pl = self;
+
+  const gchar* file = (const gchar*) g_object_get_data ((GObject*) sender, "mednaffe-favorite-file");
+
+  if (file != NULL)
+    g_signal_emit (pl, paned_list_signals[PANED_LIST_FAVORITE_ADD_SIGNAL], 0, file);
+}
+
+
+static void
+paned_list_favorite_remove_activated (GtkMenuItem* sender,
+                                      gpointer self)
+{
+  g_return_if_fail (self != NULL);
+  g_return_if_fail (sender != NULL);
+
+  PanedList* pl = self;
+
+  const gchar* file = (const gchar*) g_object_get_data ((GObject*) sender, "mednaffe-favorite-file");
+
+  if (file != NULL)
+    g_signal_emit (pl, paned_list_signals[PANED_LIST_FAVORITE_REMOVE_SIGNAL], 0, file);
+}
+
+
+static gboolean
+paned_list_button_pressed (GtkWidget* sender,
+                           GdkEventButton* event,
+                           gpointer self)
+{
+  g_return_val_if_fail (self != NULL, FALSE);
+  g_return_val_if_fail (event != NULL, FALSE);
+
+  if ((event->type != GDK_BUTTON_PRESS) || (event->button != 3))
+    return FALSE;
+
+  PanedList* pl = self;
+  PanedListPrivate* priv = paned_list_get_instance_private (pl);
+
+  GtkTreePath* path = NULL;
+
+  if (!gtk_tree_view_get_path_at_pos (priv->treeview,
+                                      (gint) event->x,
+                                      (gint) event->y,
+                                      &path, NULL, NULL, NULL))
+    return FALSE;
+
+  gtk_tree_selection_select_path (priv->games_selection, path);
+  gtk_tree_path_free (path);
+
+  GtkTreeIter iter;
+
+  if (!gtk_tree_selection_get_selected (priv->games_selection, NULL, &iter))
+    return FALSE;
+
+  gchar* file = NULL;
+  gtk_tree_model_get ((GtkTreeModel*) priv->games_store, &iter, 2, &file, -1);
+
+  if ((file == NULL) || (file[0] == '\0'))
+  {
+    g_free (file);
+    return FALSE;
+  }
+
+  GtkWidget* menu = gtk_menu_new ();
+  g_object_ref_sink (menu);
+
+  GtkWidget* item;
+
+  if (priv->favorites_mode)
+  {
+    item = gtk_menu_item_new_with_label ("Remove from Favorites");
+    g_signal_connect_object (item, "activate", (GCallback) paned_list_favorite_remove_activated, pl, 0);
+  }
+  else
+  {
+    gboolean is_favorite = (priv->favorite_check != NULL) ?
+                           priv->favorite_check (file, priv->favorite_check_data) : FALSE;
+
+    item = gtk_check_menu_item_new_with_label ("Add to Favorites");
+    gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item), is_favorite);
+
+    /* A game is removed only from the Favorites tab. */
+    gtk_widget_set_sensitive (item, !is_favorite);
+
+    g_signal_connect_object (item, "activate", (GCallback) paned_list_favorite_add_activated, pl, 0);
+  }
+
+  g_object_set_data_full ((GObject*) item, "mednaffe-favorite-file", g_strdup (file), g_free);
+  g_free (file);
+
+  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
+  g_signal_connect (menu, "selection-done", (GCallback) gtk_widget_destroy, NULL);
+  g_signal_connect (menu, "destroy", (GCallback) g_object_unref, NULL);
+
+  gtk_widget_show_all (menu);
+  gtk_menu_popup_at_pointer (GTK_MENU (menu), (GdkEvent*) event);
+
+  return TRUE;
 }
 
 
@@ -505,6 +797,9 @@ paned_list_finalize (GObject* obj)
 
   g_free (priv->filters);
   g_free (priv->selected);
+  g_free (priv->selected_display);
+  g_free (priv->screenshot_path_a);
+  g_free (priv->screenshot_path_b);
 
   G_OBJECT_CLASS (paned_list_parent_class)->finalize (obj);
 }
@@ -537,6 +832,12 @@ paned_list_new (void)
   priv->filters_header = FALSE;
   priv->filters = g_strdup ("");
   priv->selected = NULL;
+  priv->selected_display = NULL;
+  priv->favorites_mode = FALSE;
+  priv->favorite_check = NULL;
+  priv->favorite_check_data = NULL;
+  priv->screenshot_path_a = NULL;
+  priv->screenshot_path_b = NULL;
 
   priv->games_store = gtk_list_store_new (3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, -1);
   priv->treeview = (GtkTreeView*) gtk_tree_view_new_with_model ((GtkTreeModel*) priv->games_store);
@@ -572,6 +873,12 @@ paned_list_new (void)
   g_signal_connect_object (priv->treeview,
                            "row-activated",
                            (GCallback) paned_list_row_double_clicked,
+                           self,
+                           0);
+
+  g_signal_connect_object ((GtkWidget*) priv->treeview,
+                           "button-press-event",
+                           (GCallback) paned_list_button_pressed,
                            self,
                            0);
 
@@ -669,4 +976,26 @@ paned_list_class_init (PanedListClass* klass)
                                                                G_TYPE_NONE,
                                                                1,
                                                                G_TYPE_BOOLEAN);
+
+  paned_list_signals[PANED_LIST_FAVORITE_ADD_SIGNAL] = g_signal_new ("favorite-add",
+                                                                     paned_list_get_type(),
+                                                                     G_SIGNAL_RUN_LAST,
+                                                                     0,
+                                                                     NULL,
+                                                                     NULL,
+                                                                     g_cclosure_marshal_VOID__STRING,
+                                                                     G_TYPE_NONE,
+                                                                     1,
+                                                                     G_TYPE_STRING);
+
+  paned_list_signals[PANED_LIST_FAVORITE_REMOVE_SIGNAL] = g_signal_new ("favorite-remove",
+                                                                        paned_list_get_type(),
+                                                                        G_SIGNAL_RUN_LAST,
+                                                                        0,
+                                                                        NULL,
+                                                                        NULL,
+                                                                        g_cclosure_marshal_VOID__STRING,
+                                                                        G_TYPE_NONE,
+                                                                        1,
+                                                                        G_TYPE_STRING);
 }

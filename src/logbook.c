@@ -62,7 +62,9 @@ logbook_write_log (Logbook* self,
     printf ("%s", s2);
 
     GtkTextBuffer* tb = gtk_text_view_get_buffer (priv->fe_log);
-    gtk_text_buffer_insert_at_cursor (tb, s2, -1);
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter (tb, &end);
+    gtk_text_buffer_insert (tb, &end, s2, -1);
 
     g_free (s2);
     g_date_time_unref (dt);
@@ -71,7 +73,9 @@ logbook_write_log (Logbook* self,
   else
   {
     GtkTextBuffer* bt = gtk_text_view_get_buffer (priv->emu_log);
-    gtk_text_buffer_insert_at_cursor (bt, line, -1);
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter (bt, &end);
+    gtk_text_buffer_insert (bt, &end, line, -1);
   }
 }
 
@@ -95,6 +99,12 @@ logbook_get_last_line (Logbook* self)
   {
     gtk_text_buffer_get_iter_at_line (buffer, &start, count - 2);
     gtk_text_buffer_get_iter_at_line (buffer, &end, count - 1);
+    result = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+  }
+  else
+  {
+    gtk_text_buffer_get_start_iter (buffer, &start);
+    gtk_text_buffer_get_end_iter (buffer, &end);
     result = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
   }
 
@@ -139,6 +149,8 @@ logbook_new (void)
   gtk_notebook_append_page ((GtkNotebook*) self, (GtkWidget*) scrolled, (GtkWidget*) title);
 
   priv->fe_log = (GtkTextView*) gtk_text_view_new ();
+  gtk_text_view_set_editable (priv->fe_log, FALSE);
+  gtk_text_view_set_cursor_visible (priv->fe_log, FALSE);
   gtk_container_add ((GtkContainer*) scrolled, (GtkWidget*) priv->fe_log);
 
   GtkLabel* title2 = (GtkLabel*) gtk_label_new ("Emulator");
@@ -147,6 +159,8 @@ logbook_new (void)
   gtk_notebook_append_page ((GtkNotebook*) self, (GtkWidget*) scrolled2, (GtkWidget*) title2);
 
   priv->emu_log  = (GtkTextView*) gtk_text_view_new ();
+  gtk_text_view_set_editable (priv->emu_log, FALSE);
+  gtk_text_view_set_cursor_visible (priv->emu_log, FALSE);
   gtk_container_add ((GtkContainer*) scrolled2, (GtkWidget*) priv->emu_log);
 
   gtk_widget_show_all ((GtkWidget*) self);

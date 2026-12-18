@@ -1,6 +1,7 @@
 ####  KNOWN ISSUES
 
 - Mouse movement can not be configurated by now, only buttons.
+- Images does not scale.
 - [Windows] Some widgets are misaligned.
 
 

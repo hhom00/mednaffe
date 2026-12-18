@@ -107,7 +107,7 @@ CONFIG_CLEAN_VPATH_FILES =
 am__installdirs = "$(DESTDIR)$(bindir)"
 PROGRAMS = $(bin_PROGRAMS)
 am__mednaffe_SOURCES_DIST = about.c about.h bios.c bios.h logbook.c \
-	logbook.h mainwindow.c mainwindow.h manager.c manager.h \
+	logbook.h mainwindow.c mainwindow.h inputprofiles.c inputprofiles.h manager.c manager.h \
 	mednaffe.c medprocess.c medprocess.h panedimage.c panedimage.h \
 	panedlist.c panedlist.h pathcombobox.c pathcombobox.h \
 	preferences.c preferences.h resources.c setup.c setup.h \
@@ -135,7 +135,7 @@ am__dirstamp = $(am__leading_dot)dirstamp
 @LINUX_FALSE@@MAC_TRUE@@WINDOWS_FALSE@am__objects_3 = widgets/joystick_dummy.$(OBJEXT)
 @LINUX_FALSE@@MAC_FALSE@@WINDOWS_FALSE@am__objects_4 = widgets/joystick_dummy.$(OBJEXT)
 am_mednaffe_OBJECTS = about.$(OBJEXT) bios.$(OBJEXT) logbook.$(OBJEXT) \
-	mainwindow.$(OBJEXT) manager.$(OBJEXT) mednaffe.$(OBJEXT) \
+	mainwindow.$(OBJEXT) inputprofiles.$(OBJEXT) manager.$(OBJEXT) mednaffe.$(OBJEXT) \
 	medprocess.$(OBJEXT) panedimage.$(OBJEXT) panedlist.$(OBJEXT) \
 	pathcombobox.$(OBJEXT) preferences.$(OBJEXT) \
 	resources.$(OBJEXT) setup.$(OBJEXT) signals.$(OBJEXT) \
@@ -169,7 +169,7 @@ DEFAULT_INCLUDES = -I.@am__isrc@ -I$(top_builddir)
 depcomp = $(SHELL) $(top_srcdir)/depcomp
 am__maybe_remake_depfiles = depfiles
 am__depfiles_remade = ./$(DEPDIR)/about.Po ./$(DEPDIR)/bios.Po \
-	./$(DEPDIR)/logbook.Po ./$(DEPDIR)/mainwindow.Po \
+	./$(DEPDIR)/logbook.Po ./$(DEPDIR)/mainwindow.Po ./$(DEPDIR)/inputprofiles.Po \
 	./$(DEPDIR)/manager.Po ./$(DEPDIR)/mednaffe.Po \
 	./$(DEPDIR)/medprocess.Po ./$(DEPDIR)/panedimage.Po \
 	./$(DEPDIR)/panedlist.Po ./$(DEPDIR)/pathcombobox.Po \
@@ -495,6 +495,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/bios.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/logbook.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/mainwindow.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/inputprofiles.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/manager.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/mednaffe.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/medprocess.Po@am__quote@ # am--include-marker
@@ -683,6 +684,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/bios.Po
 	-rm -f ./$(DEPDIR)/logbook.Po
 	-rm -f ./$(DEPDIR)/mainwindow.Po
+	-rm -f ./$(DEPDIR)/inputprofiles.Po
 	-rm -f ./$(DEPDIR)/manager.Po
 	-rm -f ./$(DEPDIR)/mednaffe.Po
 	-rm -f ./$(DEPDIR)/medprocess.Po
@@ -763,6 +765,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/bios.Po
 	-rm -f ./$(DEPDIR)/logbook.Po
 	-rm -f ./$(DEPDIR)/mainwindow.Po
+	-rm -f ./$(DEPDIR)/inputprofiles.Po
 	-rm -f ./$(DEPDIR)/manager.Po
 	-rm -f ./$(DEPDIR)/mednaffe.Po
 	-rm -f ./$(DEPDIR)/medprocess.Po

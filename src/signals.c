@@ -63,6 +63,16 @@ medcombo_changed (GtkComboBox* combo,
                   const gchar* value,
                   gpointer stack)
 {
+  if (stack == NULL)
+    return;
+
+  if (value == NULL)
+  {
+    if (gtk_stack_get_child_by_name (stack, "none") != NULL)
+      gtk_stack_set_visible_child_name (stack, "none");
+    return;
+  }
+
   gtk_stack_set_visible_child_name ((GtkStack*) stack, value);
 }
 

@@ -64,11 +64,20 @@ close_joys (GSList *list)
     g_free (joy);
   }
 
+    if (dii != NULL)
+    {
+      dii->lpVtbl->Release (dii);
+      dii = NULL;
+    }
+
     if (x_dll_handle != NULL)
     {
       FreeLibrary (x_dll_handle);
       x_dll_handle = NULL;
     }
+
+    p_XInputGetState = NULL;
+    p_XInputGetCapabilities = NULL;
 }
 
 
@@ -147,46 +156,59 @@ IsXInputDevice (unsigned long guid)
 
   if(p_GetRawInputDeviceList && p_GetRawInputDeviceInfo)
   {
-    unsigned int alloc_num_devices = 0;
-    unsigned int num_devices = 0;
+    UINT alloc_num_devices = 0;
+    UINT num_devices = 0;
 
-    p_GetRawInputDeviceList(NULL, &alloc_num_devices, sizeof(RAWINPUTDEVICELIST));
-    RAWINPUTDEVICELIST ridl[alloc_num_devices+1];
-
-    if ((num_devices = p_GetRawInputDeviceList(&ridl[0], &alloc_num_devices, sizeof(RAWINPUTDEVICELIST))) > 0)
+    if ((p_GetRawInputDeviceList(NULL, &alloc_num_devices, sizeof(RAWINPUTDEVICELIST)) != (UINT)-1) &&
+        (alloc_num_devices > 0))
     {
-      for (unsigned i = 0; i < num_devices; i++)
+      RAWINPUTDEVICELIST* ridl = g_new0(RAWINPUTDEVICELIST, alloc_num_devices);
+
+      num_devices = p_GetRawInputDeviceList(ridl, &alloc_num_devices, sizeof(RAWINPUTDEVICELIST));
+
+      if (num_devices != (UINT)-1)
       {
-        if(ridl[i].dwType != RIM_TYPEHID)
-          continue;
-
-        RID_DEVICE_INFO devinfo;
-        unsigned int sizepar;
-
-        memset(&devinfo, 0, sizeof(devinfo));
-        devinfo.cbSize = sizeof(RID_DEVICE_INFO);
-        sizepar = sizeof(RID_DEVICE_INFO);
-        if (p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICEINFO, &devinfo, &sizepar) != sizeof(RID_DEVICE_INFO))
-          continue;
-
-        sizepar = 0;
-        p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICENAME, NULL, &sizepar);
-        char devname[sizepar+1];
-        devname[sizepar] ='\0';
-        p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICENAME, &devname[0], &sizepar);
-
-        //printf("%s\n", devname);
-
-        if(!strncmp(&devname[0], "IG_", 3) || strstr(&devname[0], "&IG_") != NULL)
+        for (unsigned i = 0; i < num_devices; i++)
         {
-          if (guid == MAKELONG(devinfo.hid.dwVendorId, devinfo.hid.dwProductId))
+          if(ridl[i].dwType != RIM_TYPEHID)
+            continue;
+
+          RID_DEVICE_INFO devinfo;
+          UINT sizepar;
+
+          memset(&devinfo, 0, sizeof(devinfo));
+          devinfo.cbSize = sizeof(RID_DEVICE_INFO);
+          sizepar = sizeof(RID_DEVICE_INFO);
+          if (p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICEINFO, &devinfo, &sizepar) != sizeof(RID_DEVICE_INFO))
+            continue;
+
+          sizepar = 0;
+          if ((p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICENAME, NULL, &sizepar) == (UINT)-1) ||
+              (sizepar == 0))
+            continue;
+
+          char* devname = g_new0(char, sizepar + 1);
+
+          if (p_GetRawInputDeviceInfo(ridl[i].hDevice, RIDI_DEVICENAME, devname, &sizepar) != (UINT)-1)
           {
-            //printf("ID Match: %08x\n",(unsigned int)MAKELONG(devinfo.hid.dwVendorId, devinfo.hid.dwProductId));
-            b = TRUE;
-            break;
+            devname[sizepar] = '\0';
+
+            if(!strncmp(devname, "IG_", 3) || strstr(devname, "&IG_") != NULL)
+            {
+              if (guid == MAKELONG(devinfo.hid.dwVendorId, devinfo.hid.dwProductId))
+              {
+                b = TRUE;
+                g_free(devname);
+                break;
+              }
+            }
           }
+
+          g_free(devname);
         }
       }
+
+      g_free(ridl);
     }
   }
 
@@ -227,6 +249,8 @@ GLOB_EnumJoysticksProc (LPCDIDEVICEINSTANCE ddi, LPVOID private_data)
         dev->lpVtbl->SetCooperativeLevel(dev, GetDesktopWindow(), DISCL_BACKGROUND | DISCL_NONEXCLUSIVE);
         dev->lpVtbl->Acquire(dev);
       }
+
+      tmp_dev->lpVtbl->Release (tmp_dev);
     }
 
     joy->data1 = dev;
@@ -253,35 +277,40 @@ get_joy_dinput (GSList* list)
 GSList*
 init_joys (void)
 {
+  GSList *list = NULL;
+
   if (x_dll_handle == NULL)
   {
     if ((x_dll_handle = LoadLibrary("xinput1_3.dll")) == NULL)
     {
       if ((x_dll_handle = LoadLibrary("xinput1_4.dll")) == NULL)
       {
-        if ((x_dll_handle = LoadLibrary("xinput9_1_0.dll")) == NULL)
-        {
-          return NULL;
-        }
+        x_dll_handle = LoadLibrary("xinput9_1_0.dll");
       }
     }
   }
 
-  p_XInputGetState = (void*)GetProcAddress(x_dll_handle, (const char*)100/*"XInputGetStateEx"*/);
-
-  if (p_XInputGetState == NULL)
-    p_XInputGetState = (void*)GetProcAddress(x_dll_handle, "XInputGetState");
-
-  p_XInputGetCapabilities = (void*)GetProcAddress(x_dll_handle, "XInputGetCapabilities");
-
-  if ((p_XInputGetCapabilities == NULL) || (p_XInputGetState == NULL))
+  if (x_dll_handle != NULL)
   {
-    FreeLibrary (x_dll_handle);
-    x_dll_handle = NULL;
-    return NULL;
+    p_XInputGetState = (void*)GetProcAddress(x_dll_handle, (const char*)100/*"XInputGetStateEx"*/);
+
+    if (p_XInputGetState == NULL)
+      p_XInputGetState = (void*)GetProcAddress(x_dll_handle, "XInputGetState");
+
+    p_XInputGetCapabilities = (void*)GetProcAddress(x_dll_handle, "XInputGetCapabilities");
+
+    if ((p_XInputGetCapabilities == NULL) || (p_XInputGetState == NULL))
+    {
+      FreeLibrary (x_dll_handle);
+      x_dll_handle = NULL;
+      p_XInputGetState = NULL;
+      p_XInputGetCapabilities = NULL;
+    }
   }
 
-  GSList *list = get_joy_xinput ();
+  if ((x_dll_handle != NULL) && (p_XInputGetCapabilities != NULL) && (p_XInputGetState != NULL))
+    list = get_joy_xinput ();
+
   return get_joy_dinput (list);
 }
 
@@ -375,7 +404,10 @@ value_to_text (GSList* listjoy, const gchar* value)
   gchar** items = g_strsplit (value, " ", 4);
 
   if (g_strv_length (items) < 3)
+  {
+    g_strfreev (items);
     return text;
+  }
 
   if (items[2][0] == 'b')
   {
@@ -427,8 +459,11 @@ read_joys_dinput (const joy_s *joy)
   if (dev == NULL)
     return value;
 
+  ZeroMemory (&DevCaps, sizeof (DevCaps));
   DevCaps.dwSize = sizeof(DevCaps);
-  dev->lpVtbl->GetCapabilities(dev, &DevCaps);
+
+  if (dev->lpVtbl->GetCapabilities (dev, &DevCaps) != DI_OK)
+    return value;
 
   if(DevCaps.dwFlags & (DIDC_POLLEDDEVICE | DIDC_POLLEDDATAFORMAT))
   {
@@ -443,7 +478,8 @@ read_joys_dinput (const joy_s *joy)
 
   gboolean p = FALSE;
   guint b;
-  for (b = 0; b < DevCaps.dwButtons; b++)
+  guint num_buttons = MIN (DevCaps.dwButtons, 128);
+  for (b = 0; b < num_buttons; b++)
   {
     if (js.rgbButtons[b] & 0x80)
     {
@@ -484,6 +520,7 @@ read_joys_dinput (const joy_s *joy)
         if (rv < -16000)
         {
           gchar* n = g_strdup_printf ("%i", rax);
+          g_free (value);
           value = g_strconcat ("joystick ", joy->id, " abs_", n, "-", NULL);
           g_free (n);
           p = TRUE;
@@ -492,6 +529,7 @@ read_joys_dinput (const joy_s *joy)
         if (rv > 16000)
         {
           gchar* n = g_strdup_printf ("%i", rax);
+          g_free (value);
           value = g_strconcat ("joystick ", joy->id, " abs_", n, "+", NULL);
           g_free (n);
           p = TRUE;
@@ -503,7 +541,8 @@ read_joys_dinput (const joy_s *joy)
   if (p)
     return value;
 
- for (int hat = 0; hat < DevCaps.dwPOVs; hat++)
+ gint num_povs = MIN ((gint) DevCaps.dwPOVs, 4);
+ for (gint hat = 0; hat < num_povs; hat++)
  {
    DWORD hat_value = js.rgdwPOV[hat];
 
@@ -520,24 +559,28 @@ read_joys_dinput (const joy_s *joy)
     if (hat_value == 0 || hat_value == 1)
     {
       gchar* n = g_strdup_printf ("%i", ((hat*2) + num_axes+1));
+      g_free (value);
       value = g_strconcat ("joystick ", joy->id, " abs_", n, "-", NULL);
       g_free (n);
     }
     else if (hat_value == 2 || hat_value == 3)
     {
       gchar* n = g_strdup_printf ("%i", ((hat*2) + num_axes));
+      g_free (value);
       value = g_strconcat ("joystick ", joy->id, " abs_", n, "+", NULL);
       g_free (n);
     }
     else if (hat_value == 4 || hat_value == 5)
     {
       gchar* n = g_strdup_printf ("%i", ((hat*2) + num_axes+1));
+      g_free (value);
       value = g_strconcat ("joystick ", joy->id, " abs_", n, "+", NULL);
       g_free (n);
     }
     else if (hat_value == 6 || hat_value == 7)
     {
       gchar* n = g_strdup_printf ("%i", ((hat*2) + num_axes));
+      g_free (value);
       value = g_strconcat ("joystick ", joy->id, " abs_", n, "-", NULL);
       g_free (n);
     }

@@ -35,6 +35,7 @@ struct _MedBiosEntryClass {
 
 struct _MedBiosEntryPrivate {
   gchar* _sha256;
+  guint update_id;
 };
 
 
@@ -51,8 +52,7 @@ G_DEFINE_TYPE_WITH_PRIVATE (MedBiosEntry, med_bios_entry, med_dialog_entry_get_t
 
 
 static void
-med_bios_entry_update_check (MedBiosEntry* self,
-                             gpointer user_data)
+med_bios_entry_update_check_now (MedBiosEntry* self)
 {
   g_return_if_fail (self != NULL);
 
@@ -76,10 +76,48 @@ med_bios_entry_update_check (MedBiosEntry* self,
       GtkImage *image = (GtkImage*) gtk_image_new();
       gtk_image_set_from_resource (image, bios_get_icon (info));
       gtk_entry_set_icon_from_pixbuf (entry, GTK_ENTRY_ICON_PRIMARY, gtk_image_get_pixbuf (image));
+      g_object_unref (image);
 
       g_free (info);
     }
   }
+}
+
+
+static gboolean
+med_bios_entry_update_check_timeout (gpointer user_data)
+{
+  MedBiosEntry* self = (MedBiosEntry*) user_data;
+  MedBiosEntryPrivate* priv = med_bios_entry_get_instance_private (self);
+
+  priv->update_id = 0;
+  med_bios_entry_update_check_now (self);
+
+  return G_SOURCE_REMOVE;
+}
+
+
+static void
+med_bios_entry_update_check (MedBiosEntry* self,
+                             gpointer user_data)
+{
+  g_return_if_fail (self != NULL);
+
+  MedBiosEntryPrivate* priv = med_bios_entry_get_instance_private (self);
+
+  g_object_ref (self);
+
+  if (priv->update_id != 0)
+    g_source_remove (priv->update_id);
+
+  priv->update_id = g_timeout_add_full (G_PRIORITY_DEFAULT,
+                                        300,
+                                        med_bios_entry_update_check_timeout,
+                                        self,
+                                        (GDestroyNotify) g_object_unref);
+
+  if (priv->update_id == 0)
+    g_object_unref (self);
 }
 
 
@@ -133,6 +171,10 @@ med_bios_entry_new (void)
 static void
 med_bios_entry_init (MedBiosEntry * self)
 {
+  MedBiosEntryPrivate* priv = med_bios_entry_get_instance_private (self);
+
+  priv->update_id = 0;
+
   g_signal_connect_object (self, "emit-change", (GCallback) med_bios_entry_update_check, NULL, 0);
 }
 

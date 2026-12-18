@@ -89,17 +89,23 @@ med_combo_box_real_set_value (MedWidget* base,
   while (valid)
   {
     g_free (item);
+    item = NULL;
+
     gtk_tree_model_get (medcombobox_store, &iter, 0, &item, -1);
 
     if (g_strcmp0 (item, value) == 0)
     {
       gtk_combo_box_set_active_iter ((GtkComboBox*) priv->combo, &iter);
-      g_free (item);
       break;
     }
 
     valid = gtk_tree_model_iter_next (medcombobox_store, &iter);
   }
+
+  if (!valid)
+    gtk_combo_box_set_active_iter ((GtkComboBox*) priv->combo, NULL);
+
+  g_free (item);
 }
 
 
@@ -185,7 +191,7 @@ med_combo_box_real_set_modified (MedWidget* base,
 }
 
 
-static const gchar*
+const gchar*
 med_combo_box_get_label (MedComboBox* self)
 {
   g_return_val_if_fail (self != NULL, NULL);

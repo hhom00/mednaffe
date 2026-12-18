@@ -47,6 +47,7 @@ struct _MedInputPrivate {
   gboolean is_active;
   gboolean is_mouse;
   gchar* old_text;
+  gchar* old_value;
   gchar* internal_value;
   gchar* value;
   MedListJoy* listjoy;
@@ -1660,6 +1661,30 @@ string_offset (const gchar* self,
 }
 
 
+static MedListJoy*
+med_input_get_listjoy (MedInput* self)
+{
+  g_return_val_if_fail (self != NULL, NULL);
+
+  MedInputPrivate* priv = med_input_get_instance_private (self);
+
+  if (priv->listjoy == NULL)
+  {
+    GtkWidget* parent = gtk_widget_get_toplevel ((GtkWidget*) self);
+
+    if (parent != NULL)
+    {
+      priv->listjoy = g_object_get_data ((GObject*) parent, "listjoy");
+
+      if (priv->listjoy != NULL)
+        g_object_add_weak_pointer (G_OBJECT (priv->listjoy), (gpointer*) &priv->listjoy);
+    }
+  }
+
+  return priv->listjoy;
+}
+
+
 static gchar*
 med_input_convert_to_text (MedInput* self,
                            const gchar* v,
@@ -1711,13 +1736,11 @@ med_input_convert_to_text (MedInput* self,
   }
   else if (v[0] == 'j')
   {
-    if (priv->listjoy == NULL)
-    {
-      GtkWidget *parent = gtk_widget_get_toplevel ((GtkWidget*) self);
-      priv->listjoy = g_object_get_data ((GObject*) parent, "listjoy");
-    }
+    MedListJoy* listjoy = med_input_get_listjoy (self);
 
-    text = med_list_joy_value_to_text (priv->listjoy, v);
+    if (listjoy != NULL)
+      text = med_list_joy_value_to_text (listjoy, v);
+
     *p = g_strdup (items[3]);
   }
   else if (v[0] == 'm')
@@ -1727,14 +1750,14 @@ med_input_convert_to_text (MedInput* self,
     {
       gchar* tmp = g_strdup(items[2]);
 
-      if (tmp[0] == 'b')
+      if (g_str_has_prefix (tmp, "button_"))
         text = g_strconcat ("Button ", string_offset (tmp, 7), " (Mouse)", NULL);
-      else if (tmp[0] == 'r')
+      else if (g_str_has_prefix (tmp, "rel_"))
       {
         text = g_strconcat ("Relative ", string_offset (tmp, 4), " (Mouse)", NULL);
         priv->is_mouse = TRUE;
       }
-      else if (tmp[0] == 'c')
+      else if (g_str_has_prefix (tmp, "cursor_"))
       {
         text = g_strconcat ("Cursor ", string_offset (tmp, 7), " (Mouse)", NULL);
         priv->is_mouse = TRUE;
@@ -1769,13 +1792,21 @@ med_input_real_set_value (MedWidget* base,
 
   g_return_if_fail (v != NULL);
 
+  priv->is_mouse = FALSE;
+
   g_free (priv->internal_value);
   priv->internal_value = g_strdup (v);
 
   text = med_input_convert_to_text (self, v, &p);
 
+  if (text == NULL)
+    text = g_strdup ("");
+
   while (p != NULL)
   {
+    if (strlen (p) < 3)
+      break;
+
     if (g_str_has_prefix (p, "||"))
     {
       gchar* tmp = g_strconcat (text, " or ", NULL);
@@ -1839,17 +1870,20 @@ med_input_close_input (MedInput* self)
   g_return_if_fail (self != NULL);
   MedInputPrivate* priv = med_input_get_instance_private (self);
 
-  g_signal_parse_name ("joy-event", med_list_joy_get_type (), &id1, NULL, FALSE);
+  if (priv->listjoy != NULL)
+  {
+    g_signal_parse_name ("joy-event", med_list_joy_get_type (), &id1, NULL, FALSE);
 
-  g_signal_handlers_disconnect_matched (priv->listjoy,
-                                        G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
-                                        id1,
-                                        0,
-                                        NULL,
-                                        (GCallback) med_input_joy_event,
-                                        self);
+    g_signal_handlers_disconnect_matched (priv->listjoy,
+                                          G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
+                                          id1,
+                                          0,
+                                          NULL,
+                                          (GCallback) med_input_joy_event,
+                                          self);
 
-  med_list_joy_enable_all(priv->listjoy, FALSE);
+    med_list_joy_enable_all(priv->listjoy, FALSE);
+  }
 
   g_signal_parse_name ("key-press-event", gtk_widget_get_type (), &id2, NULL, FALSE);
 
@@ -1874,6 +1908,8 @@ input_set_text (MedInput* mi, const gchar* text, const gchar* value)
   if (priv->is_active)
   {
     gchar* tmp;
+
+    priv->is_mouse = FALSE;
 
     tmp = g_strconcat (gtk_button_get_label (priv->entry), text, NULL);
     gtk_button_set_label (priv->entry, tmp);
@@ -1922,14 +1958,14 @@ med_input_entry_key_press (GtkWidget* sender,
 
   if (priv->_modifier_keys)
   {
-    if ((event->keyval == 65505) ||
-        (event->keyval == 65506) ||
-        (event->keyval == 65507) ||
-        (event->keyval == 65508) ||
-        (event->keyval == 65511) ||
-        (event->keyval == 65512) ||
-        (event->keyval == 65513) ||
-        (event->keyval == 65514)
+    if ((event->keyval == GDK_KEY_Shift_L) ||
+        (event->keyval == GDK_KEY_Shift_R) ||
+        (event->keyval == GDK_KEY_Control_L) ||
+        (event->keyval == GDK_KEY_Control_R) ||
+        (event->keyval == GDK_KEY_Meta_L) ||
+        (event->keyval == GDK_KEY_Meta_R) ||
+        (event->keyval == GDK_KEY_Alt_L) ||
+        (event->keyval == GDK_KEY_Alt_R)
        ) return FALSE;
   }
 
@@ -1944,6 +1980,7 @@ med_input_entry_key_press (GtkWidget* sender,
 
   if (key == NULL)
   {
+    g_free (value);
     g_free (key);
     return TRUE;
   }
@@ -2008,18 +2045,19 @@ med_input_open_input (MedInput* self)
   g_return_if_fail (self != NULL);
   MedInputPrivate* priv = med_input_get_instance_private (self);
 
+  MedListJoy* listjoy;
+
   priv->is_active = TRUE;
 
   g_signal_connect_object ((GtkWidget*) priv->entry, "key-press-event", (GCallback) med_input_entry_key_press, self, 0);
 
-  if (priv->listjoy == NULL)
-  {
-    GtkWidget* parent = gtk_widget_get_toplevel ((GtkWidget*) self);
-    priv->listjoy = g_object_get_data ((GObject*) parent, "listjoy");
-  }
+  listjoy = med_input_get_listjoy (self);
 
-  g_signal_connect_object (priv->listjoy, "joy-event", (GCallback) med_input_joy_event, self, 0);
-  med_list_joy_enable_all (priv->listjoy, TRUE);
+  if (listjoy != NULL)
+  {
+    g_signal_connect_object (listjoy, "joy-event", (GCallback) med_input_joy_event, self, 0);
+    med_list_joy_enable_all (listjoy, TRUE);
+  }
 }
 
 
@@ -2192,6 +2230,10 @@ med_input_entry_focus_out (GtkWidget* sender,
   if (priv->is_active)
   {
     gtk_button_set_label (priv->entry, priv->old_text);
+
+    g_free (priv->internal_value);
+    priv->internal_value = g_strdup (priv->old_value ? priv->old_value : "");
+
     med_input_close_input (mi);
   }
 
@@ -2223,11 +2265,15 @@ med_input_menu_event (GtkMenuItem* sender,
 
     g_free (priv->internal_value);
     priv->internal_value = g_strdup (" ");
+    priv->is_mouse = FALSE;
 
     med_widget_set_modified ((MedWidget*) mi, TRUE);
 
     return;
   }
+
+  g_free (priv->old_value);
+  priv->old_value = g_strdup (priv->internal_value);
 
   gchar* tmp = g_strconcat (gtk_button_get_label (priv->entry), text, NULL);
 
@@ -2253,7 +2299,7 @@ med_input_entry_mouse_clicked (GtkWidget* sender,
   MedInput* mi = self;
   MedInputPrivate* priv = med_input_get_instance_private (mi);
 
-  if (priv->is_mouse)
+  if (priv->is_mouse && !priv->is_active && (event->button != 3))
     return TRUE;
 
   if (event->type == GDK_BUTTON_PRESS)
@@ -2270,6 +2316,9 @@ med_input_entry_mouse_clicked (GtkWidget* sender,
       {
         g_free (priv->old_text);
         priv->old_text = g_strdup (gtk_button_get_label (priv->entry));
+
+        g_free (priv->old_value);
+        priv->old_value = g_strdup (priv->internal_value);
 
         gtk_button_set_label (priv->entry, "");
 
@@ -2291,6 +2340,12 @@ med_input_entry_mouse_clicked (GtkWidget* sender,
       }
       else
       {
+        if (priv->menu != NULL)
+        {
+          gtk_widget_destroy ((GtkWidget*) priv->menu);
+          priv->menu = NULL;
+        }
+
         priv->menu = menu_input_new ();
 
         g_signal_connect_object (priv->menu->clear, "activate", (GCallback) med_input_menu_event, self, 0);
@@ -2303,7 +2358,7 @@ med_input_entry_mouse_clicked (GtkWidget* sender,
         else
           menu_input_enable_all (priv->menu, (g_strcmp0 (gtk_button_get_label (priv->entry), "") != 0));
 
-        g_object_set ((GtkWidget*) priv->entry, "is-focus", TRUE, NULL);
+        gtk_widget_grab_focus ((GtkWidget*) priv->entry);
         gtk_menu_popup ((GtkMenu*) priv->menu, NULL, NULL, NULL, NULL, event->button, event->time);
       }
       return TRUE;
@@ -2319,9 +2374,22 @@ med_input_finalize (GObject* obj)
   MedInput* self = G_TYPE_CHECK_INSTANCE_CAST (obj, med_input_get_type(), MedInput);
   MedInputPrivate* priv = med_input_get_instance_private (self);
 
+  if (priv->menu != NULL)
+    gtk_widget_destroy ((GtkWidget*) priv->menu);
+
+  if ((priv->is_active) && (priv->listjoy != NULL))
+    med_list_joy_enable_all (priv->listjoy, FALSE);
+
+  if (priv->listjoy != NULL)
+  {
+    g_object_remove_weak_pointer (G_OBJECT (priv->listjoy), (gpointer*) &priv->listjoy);
+    priv->listjoy = NULL;
+  }
+
   g_free (priv->_command);
   g_free (priv->_label);
   g_free (priv->old_text);
+  g_free (priv->old_value);
   g_free (priv->internal_value);
   g_free (priv->value);
 
@@ -2374,6 +2442,7 @@ med_input_constructor (GType type,
   priv->is_mouse = FALSE;
 
   priv->old_text = g_strdup ("");
+  priv->old_value = g_strdup ("");
   priv->internal_value = g_strdup ("");
   priv->value = g_strdup ("");
 

@@ -43,6 +43,7 @@ struct _PreferencesWindow {
   GtkComboBoxText *change_theme;
   GtkSpinButton *change_font;
   GtkNotebook *notebook;
+  GtkCssProvider *font_provider;
 };
 
 GType preferences_window_get_type (void) G_GNUC_CONST;

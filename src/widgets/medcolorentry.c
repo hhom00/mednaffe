@@ -66,22 +66,27 @@ static gchar*
 med_color_entry_text_to_rgb (const gchar* text)
 {
   int p = 0;
+  gsize len;
   gchar a[3] = {'0', '0', 0};
   gchar r[3] = {'0', '0', 0};
   gchar g[3] = {'0', '0', 0};
   gchar b[3] = {'0', '0', 0};
 
-  if (strlen (text) == 8)
+  len = strlen (text);
+
+  if (len == 8)
   {
     a[0] = 'F';
     a[1] = 'F';
   }
-  else if (strlen (text) == 10)
+  else if (len == 10)
   {
     a[0] = text[2];
     a[1] = text[3];
     p = 2;
   }
+  else
+    return g_strdup ("rgba(0,0,0,0.0)");
 
   r[0] = text[p+2];
   r[1] = text[p+3];
@@ -114,7 +119,7 @@ med_color_entry_real_entry_changed (MedEntry* base)
     return;
 
   gchar* color;
-  GdkRGBA rgba;
+  GdkRGBA rgba = {0, 0, 0, 0};
 
   const gchar* text = gtk_entry_get_text (((MedEntry*) self)->entry);
 
@@ -123,11 +128,10 @@ med_color_entry_real_entry_changed (MedEntry* base)
   else
     color = g_strdup ("rgba(0,0,0,0.0)");
 
-  gdk_rgba_parse (&rgba, color);
+  if (gdk_rgba_parse (&rgba, color))
+    gtk_color_chooser_set_rgba ((GtkColorChooser*) priv->colorbutton, &rgba);
 
   g_free (color);
-
-  gtk_color_chooser_set_rgba ((GtkColorChooser*) priv->colorbutton, &rgba);
 }
 
 
@@ -169,6 +173,7 @@ med_color_entry_colorbutton_clicked (GtkColorButton* sender,
   priv->editing = FALSE;
 
   g_free (text);
+  gdk_rgba_free (rgba);
 }
 
 

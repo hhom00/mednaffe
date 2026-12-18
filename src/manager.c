@@ -75,10 +75,21 @@ manager_window_set_buttons (ManagerWindow* self,
   GtkTreeModel* model = gtk_combo_box_get_model (priv->combo);
 
   GtkTreeIter iter2;
+  GtkTreeIter next;
   gboolean valid = gtk_tree_model_get_iter_first (model, &iter2);
 
-  gtk_widget_set_sensitive ((GtkWidget*) priv->up_button, gtk_tree_iter_not_equal (iter, &iter2));
-  gtk_widget_set_sensitive ((GtkWidget*) priv->down_button, gtk_tree_model_iter_next (model, iter));
+  if (valid)
+  {
+    next = *iter;
+    gtk_widget_set_sensitive ((GtkWidget*) priv->up_button, gtk_tree_iter_not_equal (iter, &iter2));
+    gtk_widget_set_sensitive ((GtkWidget*) priv->down_button, gtk_tree_model_iter_next (model, &next));
+  }
+  else
+  {
+    gtk_widget_set_sensitive ((GtkWidget*) priv->up_button, FALSE);
+    gtk_widget_set_sensitive ((GtkWidget*) priv->down_button, FALSE);
+  }
+
   gtk_widget_set_sensitive ((GtkWidget*) priv->setup_button, valid);
   gtk_widget_set_sensitive ((GtkWidget*) priv->delete_button, valid);
 }
@@ -98,6 +109,13 @@ manager_window_selection_changed (GtkTreeSelection* sender,
   {
     gtk_combo_box_set_active_iter (priv->combo, &iter);
     manager_window_set_buttons (mw, &iter);
+  }
+  else
+  {
+    gtk_widget_set_sensitive ((GtkWidget*) priv->up_button, FALSE);
+    gtk_widget_set_sensitive ((GtkWidget*) priv->down_button, FALSE);
+    gtk_widget_set_sensitive ((GtkWidget*) priv->setup_button, FALSE);
+    gtk_widget_set_sensitive ((GtkWidget*) priv->delete_button, FALSE);
   }
 }
 
@@ -155,13 +173,15 @@ manager_window_up_down_clicked (GtkButton* sender,
 
     gtk_tree_store_swap ((GtkTreeStore*) model, &iter, &iter2);
 
+    g_signal_emit_by_name (priv->combo, "changed");
+
     manager_window_set_buttons (mw, &iter2);
   }
 }
 
 
 static gint
-manager_window_show_confirmation (gpointer* self)
+manager_window_show_confirmation (gpointer self)
 {
   GtkWidget* dialog = gtk_message_dialog_new (gtk_window_get_transient_for((GtkWindow*) self),
                                               GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO,
@@ -187,12 +207,27 @@ manager_window_delete_row (GtkButton* sender,
   gboolean valid = gtk_tree_selection_get_selected (priv->path_selection, NULL, &iter);
 
   if ( (valid) && (manager_window_show_confirmation (self) == GTK_RESPONSE_YES) )
+  {
     gtk_tree_store_remove  ((GtkTreeStore*) model, &iter);
 
-  valid = gtk_tree_model_get_iter_first (model, &iter);
+    valid = gtk_tree_model_get_iter_first (model, &iter);
 
-  gtk_widget_set_sensitive ((GtkWidget*) priv->setup_button, valid);
-  gtk_widget_set_sensitive ((GtkWidget*) priv->delete_button, valid);
+    if (valid)
+    {
+      gtk_tree_selection_select_iter (priv->path_selection, &iter);
+      gtk_combo_box_set_active_iter (priv->combo, &iter);
+      manager_window_set_buttons (self, &iter);
+    }
+    else
+    {
+      gtk_combo_box_set_active_iter (priv->combo, NULL);
+
+      gtk_widget_set_sensitive ((GtkWidget*) priv->up_button, FALSE);
+      gtk_widget_set_sensitive ((GtkWidget*) priv->down_button, FALSE);
+      gtk_widget_set_sensitive ((GtkWidget*) priv->setup_button, FALSE);
+      gtk_widget_set_sensitive ((GtkWidget*) priv->delete_button, FALSE);
+    }
+  }
 }
 
 

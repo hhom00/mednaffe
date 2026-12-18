@@ -114,7 +114,8 @@ path_combo_box_move_to_item (PathComboBox* self, gboolean down)
   GtkTreeIter iter;
   GtkTreeModel* store = gtk_combo_box_get_model (self->combo);
 
-  gtk_combo_box_get_active_iter (self->combo, &iter);
+  if (!gtk_combo_box_get_active_iter (self->combo, &iter))
+    return;
 
   if ((down) && (gtk_tree_model_iter_next (store, &iter)))
     gtk_combo_box_set_active_iter (self->combo, &iter);
@@ -142,15 +143,66 @@ path_combo_box_save_panel_position (PathComboBox* self,
 }
 
 
+static gchar*
+path_combo_box_escape (const gchar* value)
+{
+  GString* out = g_string_new (NULL);
+  const gchar* p;
+
+  for (p = value; *p != '\0'; p++)
+  {
+    if ((*p == '\\') || (*p == ','))
+      g_string_append_c (out, '\\');
+
+    g_string_append_c (out, *p);
+  }
+
+  return g_string_free (out, FALSE);
+}
+
+
+static gchar**
+path_combo_box_split (const gchar* value)
+{
+  GPtrArray* fields = g_ptr_array_new ();
+  GString* field = g_string_new (NULL);
+  const gchar* p;
+
+  for (p = value; ; p++)
+  {
+    if ((*p == '\\') && (p[1] != '\0'))
+    {
+      p++;
+      g_string_append_c (field, *p);
+    }
+    else if ((*p == ',') || (*p == '\0'))
+    {
+      g_ptr_array_add (fields, g_strdup (field->str));
+      g_string_truncate (field, 0);
+
+      if (*p == '\0')
+        break;
+    }
+    else
+      g_string_append_c (field, *p);
+  }
+
+  g_string_free (field, TRUE);
+  g_ptr_array_add (fields, NULL);
+
+  return (gchar**) g_ptr_array_free (fields, FALSE);
+}
+
+
 gchar**
 path_combo_box_get_dirs (PathComboBox* self,
                          gsize* length)
 {
   g_return_val_if_fail (self != NULL, NULL);
+  g_return_val_if_fail (length != NULL, NULL);
 
   GtkTreeIter iter;
-  gsize i = 0;
-  gchar* res =  g_strdup ("");
+  GPtrArray* rows = g_ptr_array_new_with_free_func (g_free);
 
   GtkTreeModel* store = gtk_combo_box_get_model (self->combo);
   gboolean next = gtk_tree_model_get_iter_first ((GtkTreeModel*) store, &iter);
@@ -166,7 +218,6 @@ path_combo_box_get_dirs (PathComboBox* self,
     gint ppv;
     gint pph;
 
-    i++;
     gtk_tree_model_get ((GtkTreeModel*) store, &iter, 0, &path,
                                                       1, &scan,
                                                       2, &hide,
@@ -179,18 +230,26 @@ path_combo_box_get_dirs (PathComboBox* self,
 
     gchar* ppv_str = g_strdup_printf ("%i", ppv);
     gchar* pph_str = g_strdup_printf ("%i", pph);
+    gchar* epath = path_combo_box_escape (path);
+    gchar* efilters = path_combo_box_escape (filters);
+    gchar* esa = path_combo_box_escape (sa);
+    gchar* esb = path_combo_box_escape (sb);
 
-    gchar* tmp = g_strconcat (res, path, ",", scan ? "true" : "false",
-                                         ",", hide ? "true" : "false",
-                                         ",", filters,
-                                         ",", sa,
-                                         ",", sb,
-                                         ",", ppv_str,
-                                         ",", pph_str,
-                                         ";", NULL);
-    g_free (res);
-    res = tmp;
+    gchar* row = g_strdup_printf ("%s,%s,%s,%s,%s,%s,%s,%s", epath,
+                                  scan ? "true" : "false",
+                                  hide ? "true" : "false",
+                                  efilters,
+                                  esa,
+                                  esb,
+                                  ppv_str,
+                                  pph_str);
 
+    g_ptr_array_add (rows, row);
+
+    g_free (esb);
+    g_free (esa);
+    g_free (efilters);
+    g_free (epath);
     g_free (pph_str);
     g_free (ppv_str);
     g_free (sb);
@@ -201,44 +260,92 @@ path_combo_box_get_dirs (PathComboBox* self,
     next = gtk_tree_model_iter_next ((GtkTreeModel*) store, &iter);
   }
 
-  gchar** dirs = g_strsplit(res, ";", -1);
-  *length = i;
-  g_free (res);
+  *length = rows->len;
+  g_ptr_array_add (rows, NULL);
 
-  return dirs;
+  return (gchar**) g_ptr_array_free (rows, FALSE);
 }
 
 
 void
 path_combo_box_set_dirs (PathComboBox* self,
                          gchar** st,
-                         gsize length)
+                         gsize length,
+                         gboolean escaped)
 {
   g_return_if_fail (self != NULL);
+
+  if (length == 0)
+    return;
+
+  g_return_if_fail (st != NULL);
 
   guint i = 0;
 
   while (length > i)
   {
     GtkTreeIter iter;
-    gchar** values = g_strsplit (st[i], ",", -1);
+    gchar** values;
+    gchar* path_value;
+    gsize n;
+    gsize offset = 0;
+    gint a;
+    gint b;
 
-    gint a = g_ascii_strtoll (values[6], NULL, 0);
-    gint b = g_ascii_strtoll (values[7], NULL, 0);
+    if (st[i] == NULL)
+    {
+      i++;
+      continue;
+    }
+
+    if (escaped)
+      values = path_combo_box_split (st[i]);
+    else
+      values = g_strsplit (st[i], ",", -1);
+
+    n = g_strv_length (values);
+
+    if ((n < 8) || (values[0][0] == '\0'))
+    {
+      g_strfreev (values);
+      i++;
+      continue;
+    }
+
+    /* Accept old entries where commas in a path were not escaped. */
+    if (n > 8)
+    {
+      GString* joined = g_string_new (values[0]);
+
+      for (gsize k = 1; k <= (n - 8); k++)
+      {
+        g_string_append_c (joined, ',');
+        g_string_append (joined, values[k]);
+      }
+
+      path_value = g_string_free (joined, FALSE);
+      offset = n - 8;
+    }
+    else
+      path_value = g_strdup (values[0]);
+
+    a = g_ascii_strtoll (values[offset + 6], NULL, 0);
+    b = g_ascii_strtoll (values[offset + 7], NULL, 0);
 
     GtkTreeStore* store = (GtkTreeStore*) gtk_combo_box_get_model (self->combo);
     gtk_tree_store_append (store, &iter, NULL);
 
-    gtk_tree_store_set (store, &iter, 0, values[0],
-                                      1, (g_strcmp0 (values[1], "true") == 0),
-                                      2, (g_strcmp0 (values[2], "true") == 0),
-                                      3, values[3],
-                                      4, values[4],
-                                      5, values[5],
+    gtk_tree_store_set (store, &iter, 0, path_value,
+                                      1, (g_strcmp0 (values[offset + 1], "true") == 0),
+                                      2, (g_strcmp0 (values[offset + 2], "true") == 0),
+                                      3, values[offset + 3],
+                                      4, values[offset + 4],
+                                      5, values[offset + 5],
                                       6, a,
                                       7, b,
                                       -1);
 
+    g_free (path_value);
     g_strfreev (values);
     i++;
   }

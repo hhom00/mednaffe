@@ -29,11 +29,40 @@
 gchar*
 win32_get_process_directory (void)
 {
-  wchar_t wpath[MAX_PATH];
-  if (!GetModuleFileNameW (NULL, wpath, MAX_PATH))
+  DWORD size = MAX_PATH;
+  wchar_t* wpath = g_new0 (wchar_t, size);
+  DWORD len;
+
+  for (;;)
+  {
+    len = GetModuleFileNameW (NULL, wpath, size);
+
+    if (len == 0)
+    {
+      g_free (wpath);
+      return NULL;
+    }
+
+    if (len < size)
+      break;
+
+    if (size >= 32768)
+    {
+      g_free (wpath);
+      return NULL;
+    }
+
+    size *= 2;
+    wpath = g_renew (wchar_t, wpath, size);
+    wpath[size / 2] = 0;
+  }
+
+  gchar* cpath = g_utf16_to_utf8 (wpath, -1, NULL, NULL, NULL);
+  g_free (wpath);
+
+  if (cpath == NULL)
     return NULL;
 
-  gchar* cpath =  g_utf16_to_utf8 (wpath, -1, NULL, NULL, NULL);
   gchar* path = g_path_get_dirname (cpath);
   g_free (cpath);
 

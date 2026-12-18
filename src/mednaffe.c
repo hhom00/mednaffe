@@ -56,6 +56,14 @@ mednaffe_app_new (void)
 static void
 mednaffe_app_real_activate (GApplication* base)
 {
+  GList* windows = gtk_application_get_windows ((GtkApplication*) base);
+
+  if (windows != NULL)
+  {
+    gtk_window_present (GTK_WINDOW (windows->data));
+    return;
+  }
+
   MainWindow* main_window = main_window_new ((GtkApplication*) base);
   main_window_start (main_window);
 }
@@ -80,11 +88,11 @@ main (int argc,
 {
   MednaffeApp* mednaffe_app = mednaffe_app_new ();
 
-  g_object_set_data_full ((GObject*) mednaffe_app, "name", g_strdup("Mednaffe"), g_free);
-  g_object_set_data_full ((GObject*) mednaffe_app, "desc", g_strdup("A front-end (GUI) for mednafen emulator"), g_free);
+  g_object_set_data_full ((GObject*) mednaffe_app, "name", g_strdup("Mednaffork"), g_free);
+  g_object_set_data_full ((GObject*) mednaffe_app, "desc", g_strdup("A front-end (GUI) for mednafen emulator.\nUnofficial fork of Mednaffe 0.9.3."), g_free);
   g_object_set_data_full ((GObject*) mednaffe_app, "copyright", g_strdup("Copyright © 2013-2024 AmatCoder"), g_free);
   g_object_set_data_full ((GObject*) mednaffe_app, "url", g_strdup("https://github.com/AmatCoder/mednaffe"), g_free);
-  g_object_set_data_full ((GObject*) mednaffe_app, "version", g_strdup("0.9.3"), g_free);
+  g_object_set_data_full ((GObject*) mednaffe_app, "version", g_strdup("1.0"), g_free);
 
   GList *icon_list = NULL;
 

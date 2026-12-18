@@ -40,6 +40,7 @@ PanedImage* paned_image_new (GtkOrientation orientation);
 
 void paned_image_set_images (PanedImage* self, const gchar* str);
 void paned_image_set_paths (PanedImage* self, const gchar* str_a, const gchar* str_b);
+void paned_image_clear (PanedImage* self);
 
 G_END_DECLS
 

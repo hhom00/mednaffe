@@ -36,6 +36,8 @@ struct _MedListJoyClass {
 
 struct _MedListJoyPrivate {
   GSList* list;
+  guint timer_id;
+  gint enable_count;
 };
 
 
@@ -61,8 +63,13 @@ med_list_joy_watch (gpointer self)
   if (value)
   {
     gchar *text = value_to_text (priv->list, value);
-    g_signal_emit (self, med_list_joy_signals[MED_LIST_JOY_JOY_EVENT_SIGNAL], 0, text, value);
-    g_free (text);
+
+    if (text != NULL)
+    {
+      g_signal_emit (self, med_list_joy_signals[MED_LIST_JOY_JOY_EVENT_SIGNAL], 0, text, value);
+      g_free (text);
+    }
+
     g_free (value);
   }
 
@@ -73,15 +80,31 @@ med_list_joy_watch (gpointer self)
 void
 med_list_joy_enable_all (MedListJoy* self, gboolean enable)
 {
+  g_return_if_fail (self != NULL);
+
+  MedListJoyPrivate* priv = med_list_joy_get_instance_private (self);
+
   if (enable)
   {
-    MedListJoyPrivate* priv = med_list_joy_get_instance_private (self);
+    priv->enable_count++;
 
-    discard_read (priv->list);
-    g_timeout_add (100, med_list_joy_watch, self);
+    if (priv->timer_id == 0)
+    {
+      discard_read (priv->list);
+      priv->timer_id = g_timeout_add (100, med_list_joy_watch, self);
+    }
   }
   else
-    g_source_remove_by_user_data (self);
+  {
+    if (priv->enable_count > 0)
+      priv->enable_count--;
+
+    if ((priv->enable_count == 0) && (priv->timer_id != 0))
+    {
+      g_source_remove (priv->timer_id);
+      priv->timer_id = 0;
+    }
+  }
 }
 
 
@@ -103,7 +126,9 @@ check_duplicates (MedListJoy* self, joy_s *joy)
 
     if (g_strcmp0 (joy->id, joy2->id) == 0)
     {
-      joy->id[33]++; //FIXME: This does not support more than 10 joysticks.
+      gchar* new_id = g_strdup_printf ("%s-%d", joy->id ? joy->id : "", joy->num);
+      g_free (joy->id);
+      joy->id = new_id;
       check_duplicates (self, joy);
       break;
     }
@@ -154,6 +179,10 @@ med_list_joy_new (void)
 static void
 med_list_joy_init (MedListJoy* self)
 {
+  MedListJoyPrivate* priv = med_list_joy_get_instance_private (self);
+
+  priv->timer_id = 0;
+  priv->enable_count = 0;
 }
 
 
@@ -163,7 +192,12 @@ med_list_joy_finalize (GObject* obj)
   MedListJoy* self = G_TYPE_CHECK_INSTANCE_CAST (obj, med_list_joy_get_type(), MedListJoy);
   MedListJoyPrivate* priv = med_list_joy_get_instance_private (self);
 
-  g_source_remove_by_user_data (self);
+  if (priv->timer_id != 0)
+  {
+    g_source_remove (priv->timer_id);
+    priv->timer_id = 0;
+  }
+
   close_joys (priv->list);
   g_slist_free (priv->list);
 

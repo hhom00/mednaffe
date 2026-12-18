@@ -314,6 +314,14 @@ med_range_constructor (GType type,
 
   gchar** vs = g_strsplit (priv->_values, ",", 0);
 
+  if (g_strv_length (vs) < 4)
+  {
+    g_strfreev (vs);
+    g_free (priv->_values);
+    priv->_values = g_strdup ("0,0,0,0");
+    vs = g_strsplit (priv->_values, ",", 0);
+  }
+
   priv->adj = gtk_adjustment_new (0,
                                   g_ascii_strtod (vs[0], NULL),
                                   g_ascii_strtod (vs[1], NULL),

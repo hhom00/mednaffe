@@ -59,6 +59,15 @@ void med_widget_set_updated (MedWidget* self, gboolean value);
 gboolean med_widget_get_modified (MedWidget* self);
 void med_widget_set_modified (MedWidget* self, gboolean value);
 
+typedef gboolean (*MedWidgetModifiedFunc) (MedWidget* self,
+                                           const gchar* command,
+                                           const gchar* value,
+                                           gpointer user_data);
+
+void med_widget_set_modified_func (GtkWidget* toplevel,
+                                   MedWidgetModifiedFunc func,
+                                   gpointer user_data);
+
 G_END_DECLS
 
 #endif

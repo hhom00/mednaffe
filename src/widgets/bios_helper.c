@@ -34,6 +34,9 @@ bios_get_value (GHashTable* table, const gchar* command)
 {
   const gchar* value = NULL;
 
+  if (command == NULL)
+    return NULL;
+
   if (table)
   {
     gchar* command2 = g_strconcat ("-", command, NULL);
@@ -79,25 +82,27 @@ bios_get_real_path (GHashTable* table, const gchar* text)
   gchar* path = NULL;
   const gchar* firmware = bios_get_value (table, "filesys.path_firmware");
 
+  if ((text == NULL) || (text[0] == '\0'))
+    return NULL;
+
+  if (g_path_is_absolute (text))
+    return g_strdup (text);
+
   if (firmware)
   {
-    if (!g_path_is_absolute (text))
+    if (!g_path_is_absolute (firmware))
     {
-      if (!g_path_is_absolute (firmware))
-      {
-        gchar* mh = bios_get_base_path();
-        path = g_strconcat (mh, G_DIR_SEPARATOR_S, firmware, G_DIR_SEPARATOR_S, text, NULL);
+      gchar* mh = bios_get_base_path();
+      path = g_strconcat (mh, G_DIR_SEPARATOR_S, firmware, G_DIR_SEPARATOR_S, text, NULL);
 
-        if (!g_file_test (path, G_FILE_TEST_IS_REGULAR))
-        {
-          g_free (path);
-          path = g_strconcat (mh, G_DIR_SEPARATOR_S, text, NULL);
-        }
-        g_free (mh);
+      if (!g_file_test (path, G_FILE_TEST_IS_REGULAR))
+      {
+        g_free (path);
+        path = g_strconcat (mh, G_DIR_SEPARATOR_S, text, NULL);
       }
-      else path = g_strconcat (firmware, G_DIR_SEPARATOR_S, text, NULL);
+      g_free (mh);
     }
-    else path = g_strdup (text);
+    else path = g_strconcat (firmware, G_DIR_SEPARATOR_S, text, NULL);
   }
 
   return path;
@@ -107,7 +112,7 @@ bios_get_real_path (GHashTable* table, const gchar* text)
 const gchar*
 bios_get_icon (const gchar* text)
 {
-  if (strlen(text) < 14)
+  if ((text == NULL) || (strlen(text) < 14))
     return "/com/github/mednaffe/error.png";
 
   if (text[13] == 'O')
@@ -142,7 +147,11 @@ bios_check_sha256 (GHashTable* table, const gchar* command, const gchar* value, 
 
   if (file == NULL)
   {
-    info = g_strconcat ("Bios file not found!\n\nPath:\n", real_path, "\n\nExpected SHA256 checksum:\n", sha256, NULL);
+    if (real_path != NULL)
+      info = g_strconcat ("Bios file not found!\n\nPath:\n", real_path, "\n\nExpected SHA256 checksum:\n", sha256 ? sha256 : "", NULL);
+    else
+      info = g_strdup_printf ("Bios file not found!\n\nExpected SHA256 checksum:\n%s", sha256 ? sha256 : "");
+
     g_free (real_path);
     return info;
   }
@@ -151,11 +160,11 @@ bios_check_sha256 (GHashTable* table, const gchar* command, const gchar* value, 
   gchar* cm = g_compute_checksum_for_bytes (G_CHECKSUM_SHA256, data);
 
   if (g_strcmp0 (cm, sha256) == 0)
-    info = g_strconcat ("Bios file is OK\n\nPath:\n", real_path, "\n\nSHA256 checksum from file:\n", sha256, NULL);
+    info = g_strconcat ("Bios file is OK\n\nPath:\n", real_path, "\n\nSHA256 checksum from file:\n", sha256 ? sha256 : "", NULL);
 
   else
     info = g_strconcat ("Bios file is not correct!\n\nPath:\n", real_path,
-                               "\n\nSHA256 checksum from file:\n", cm, "\n\nExpected SHA256 checksum:\n", sha256, NULL);
+                               "\n\nSHA256 checksum from file:\n", cm, "\n\nExpected SHA256 checksum:\n", sha256 ? sha256 : "", NULL);
 
   g_free (real_path);
   g_free (cm);

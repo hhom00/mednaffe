@@ -41,7 +41,7 @@ dialog_response (GtkDialog* sender,
                  gint response_id,
                  gpointer user_data)
 {
-  if (response_id == -4)
+  if (response_id != GTK_RESPONSE_NONE)
     gtk_widget_destroy ((GtkWidget*) sender);
 }
 

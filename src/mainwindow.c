@@ -30,6 +30,7 @@
 #include "logbook.h"
 #include "pathcombobox.h"
 #include "panedlist.h"
+#include "inputprofiles.h"
 
 #include "widgets/medcolorentry.h"
 #include "widgets/medrange.h"
@@ -55,8 +56,13 @@ struct _MainWindowClass {
 
 struct _MainWindowPrivate {
   MedProcess* med_process;
+  InputProfiles* input_profiles;
   PathComboBox* pathbox;
   PanedList* panedlist;
+  PanedList* favorites_list;
+  GtkNotebook* notebook;
+  GPtrArray* favorites;
+  gint favorites_page;
   Logbook* logbook;
   PreferencesWindow* preferences;
   MedListJoy* listjoy;
@@ -67,6 +73,8 @@ struct _MainWindowPrivate {
   GtkLabel* status_name;
   GtkLabel* status_version;
   GtkTreeModelFilter* systems_filter;
+  GtkTreeView* glob_tree;
+  GtkTreeView* sys_tree;
   GtkBox* main_box;
   GtkBox* log_box;
   GtkBox* emb_sys;
@@ -90,6 +98,9 @@ struct _MainWindowPrivate {
 
 
 G_DEFINE_TYPE_WITH_PRIVATE (MainWindow, main_window, GTK_TYPE_APPLICATION_WINDOW);
+
+
+static void main_window_show_error (MainWindow* self, const gchar* msg);
 
 
 static void
@@ -231,10 +242,75 @@ main_window_set_all_sensitive (MainWindow* self, gboolean b, gboolean c)
 
   g_slist_free (visible_list);
 
+  if (priv->input_profiles != NULL)
+    input_profiles_set_sensitive (priv->input_profiles, b);
+
   gtk_widget_set_sensitive (((GtkWidget*) priv->launch_button), b);
 
   priv->sensitive = b;
   priv->show_tooltips = c;
+}
+
+
+static gchar**
+main_window_split_custom_command (const gchar* command, gint* argc)
+{
+  g_return_val_if_fail (command != NULL, NULL);
+  g_return_val_if_fail (argc != NULL, NULL);
+
+#ifdef G_OS_WIN32
+  GPtrArray* args = g_ptr_array_new_with_free_func (g_free);
+  GString* arg = g_string_new (NULL);
+  gboolean in_quotes = FALSE;
+  gboolean has_text = FALSE;
+  const gchar* p;
+
+  for (p = command; ; p++)
+  {
+    if (*p == '"')
+    {
+      in_quotes = !in_quotes;
+      has_text = TRUE;
+    }
+    else if ((*p == '\0') || ((!in_quotes) && (g_ascii_isspace (*p))))
+    {
+      if (has_text)
+      {
+        g_ptr_array_add (args, g_strdup (arg->str));
+        g_string_truncate (arg, 0);
+        has_text = FALSE;
+      }
+
+      if (*p == '\0')
+        break;
+    }
+    else
+    {
+      g_string_append_c (arg, *p);
+      has_text = TRUE;
+    }
+  }
+
+  g_string_free (arg, TRUE);
+
+  *argc = (gint) args->len;
+  g_ptr_array_add (args, NULL);
+
+  return (gchar**) g_ptr_array_free (args, FALSE);
+#else
+  GError* error = NULL;
+  gchar** argv = NULL;
+
+  if (g_shell_parse_argv (command, argc, &argv, &error))
+    return argv;
+
+  g_clear_error (&error);
+
+  argv = g_strsplit (command, " ", 0);
+  *argc = (gint) g_strv_length (argv);
+
+  return argv;
+#endif
 }
 
 
@@ -256,37 +332,56 @@ main_window_build_command (MainWindow* self, const gchar* game_path)
   while (g_hash_table_iter_next (&iter, &key, &value))
   {
     gchar* k = (gchar*)key;
-    if (k[0] == '-')
+    if ((k[0] == '-') && (value != NULL))
     {
       command = g_renew (gchar*, command, i+2+2);
 
       command[i] = g_strdup (key);
       i++;
-#ifdef G_OS_WIN32
-      command[i] = g_strconcat ("\"", value, "\"", NULL);
-#else
       command[i] = g_strdup (value);
-#endif
       i++;
     }
+  }
+
+  if (priv->input_profiles != NULL)
+  {
+    gchar** pargs = input_profiles_build_launch_args (priv->input_profiles);
+    gint np = g_strv_length (pargs);
+
+    if (np > 0)
+    {
+      command = g_renew (gchar*, command, i + np + 4);
+
+      for (gint j = 0; j < np; j++)
+      {
+        command[i] = g_strdup (pargs[j]);
+        i++;
+      }
+    }
+
+    g_strfreev (pargs);
   }
 
   gchar* custom = g_strdup (gtk_entry_get_text (priv->custom_entry));
   g_strstrip (custom);
 
-  if ( (gtk_widget_is_visible ((GtkWidget*)priv->custom_entry)) && (g_strcmp0 (custom, "") != 0) )
+  if ( (gtk_widget_is_visible ((GtkWidget*)priv->custom_entry)) && (custom[0] != '\0') )
   {
-    gchar** pch = g_strsplit (custom, " ", 0);
-    guint n = g_strv_length (pch);
-    command = g_renew (gchar*, command, i+n+2);
-    gint j = 0;
-    while (pch[j])
+    gint n = 0;
+    gchar** pch = main_window_split_custom_command (custom, &n);
+
+    if (pch != NULL)
     {
-      command[i] = g_strdup (pch[j]);
-      i++;
-      j++;
+      command = g_renew (gchar*, command, i+n+2);
+
+      for (gint j = 0; j < n; j++)
+      {
+        command[i] = g_strdup (pch[j]);
+        i++;
+      }
+
+      g_strfreev (pch);
     }
-    g_strfreev (pch);
   }
 
   g_free (custom);
@@ -309,57 +404,256 @@ main_window_paned_list_launched (PanedList* _sender,
   MainWindow* mw = self;
   MainWindowPrivate* priv = main_window_get_instance_private (mw);
 
-  if ((selection != NULL) && (priv->sensitive))
+  if ((selection == NULL) || (selection[0] == '\0') || (!priv->sensitive))
+    return;
+
+  main_window_set_all_sensitive (mw, FALSE, priv->show_tooltips);
+
+  logbook_delete_log (priv->logbook, LOGBOOK_LOG_TAB_EMU);
+
+  gchar** command = main_window_build_command (mw, selection);
+
+  gboolean started = med_process_exec_emu (priv->med_process, command);
+
+  gchar* tmp = g_strjoinv (" ", command);
+  g_strfreev (command);
+
+  if (!started)
   {
-    main_window_set_all_sensitive (mw, FALSE, priv->show_tooltips);
+    gchar* f_command = g_strconcat ("Could not start Mednafen with command line:\n  \"", tmp, "\"\n", NULL);
 
-    const gchar *action = med_widget_get_value ((MedWidget*) priv->preferences->action_launch);
+    main_window_set_all_sensitive (mw, TRUE, priv->show_tooltips);
+    main_window_show_error (mw, f_command);
 
-    if (g_strcmp0 (action, "minimize") == 0)
-      gtk_window_iconify ((GtkWindow*) self);
-    else if (g_strcmp0 (action, "hide") == 0)
-        gtk_widget_hide ((GtkWidget*) self);
-
-    logbook_delete_log (priv->logbook, LOGBOOK_LOG_TAB_EMU);
-
-    GSList *elem = g_slist_find_custom (priv->recent_files , selection, (GCompareFunc) g_strcmp0);
-    if (elem != NULL)
-    {
-      g_free (elem->data);
-      priv->recent_files = g_slist_remove (priv->recent_files, elem->data);
-    }
-
-    priv->recent_files = g_slist_prepend (priv->recent_files, g_strdup(selection));
-
-    if (g_slist_length (priv->recent_files) > 20)
-    {
-      elem = g_slist_last (priv->recent_files);
-      g_free (elem->data);
-      priv->recent_files = g_slist_remove (priv->recent_files, elem->data);
-    }
-
-#ifdef G_OS_WIN32
-    gchar* selection2 = g_strconcat("\"", selection, "\"", NULL);
-    gchar** command = main_window_build_command (mw, selection2);
-#else
-    gchar** command = main_window_build_command (mw, selection);
-#endif
-
-    med_process_exec_emu (priv->med_process, command);
-
-    gchar* tmp = g_strjoinv (" ", command);
-    g_strfreev (command);
-
-    gchar* f_command = g_strconcat ("Launching mednafen with command line:\n  \"", tmp, "\"\n", NULL);
-    g_free (tmp);
-
-    logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, f_command);
     g_free (f_command);
-
-#ifdef G_OS_WIN32
-    g_free (selection2);
-#endif
+    g_free (tmp);
+    return;
   }
+
+  const gchar *action = med_widget_get_value ((MedWidget*) priv->preferences->action_launch);
+
+  if (g_strcmp0 (action, "minimize") == 0)
+    gtk_window_iconify ((GtkWindow*) self);
+  else if (g_strcmp0 (action, "hide") == 0)
+    gtk_widget_hide ((GtkWidget*) self);
+
+  GSList *elem = g_slist_find_custom (priv->recent_files , selection, (GCompareFunc) g_strcmp0);
+  if (elem != NULL)
+  {
+    g_free (elem->data);
+    priv->recent_files = g_slist_delete_link (priv->recent_files, elem);
+  }
+
+  priv->recent_files = g_slist_prepend (priv->recent_files, g_strdup(selection));
+
+  if (g_slist_length (priv->recent_files) > 20)
+  {
+    elem = g_slist_last (priv->recent_files);
+    g_free (elem->data);
+    priv->recent_files = g_slist_delete_link (priv->recent_files, elem);
+  }
+
+  gchar* f_command = g_strconcat ("Launching mednafen with command line:\n  \"", tmp, "\"\n", NULL);
+  g_free (tmp);
+
+  logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, f_command);
+  g_free (f_command);
+}
+
+
+static gboolean
+main_window_favorite_exists (MainWindow* self,
+                             const gchar* path)
+{
+  g_return_val_if_fail (self != NULL, FALSE);
+  g_return_val_if_fail (path != NULL, FALSE);
+
+  MainWindowPrivate* priv = main_window_get_instance_private (self);
+
+  for (guint i = 0; i < priv->favorites->len; i++)
+  {
+    if (g_strcmp0 ((const gchar*) g_ptr_array_index (priv->favorites, i), path) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
+
+static gboolean
+main_window_favorite_check (const gchar* path,
+                            gpointer self)
+{
+  if ((self == NULL) || (path == NULL))
+    return FALSE;
+
+  return main_window_favorite_exists ((MainWindow*) self, path);
+}
+
+
+static void
+main_window_favorites_refresh (MainWindow* self,
+                               gboolean select_first)
+{
+  g_return_if_fail (self != NULL);
+
+  MainWindowPrivate* priv = main_window_get_instance_private (self);
+
+  if (priv->favorites_list == NULL)
+    return;
+
+  paned_list_fill_favorites (priv->favorites_list,
+                             (gchar**) priv->favorites->pdata,
+                             priv->favorites->len,
+                             select_first);
+}
+
+
+static void
+main_window_paned_list_favorite_add (PanedList* sender,
+                                     const gchar* path,
+                                     gpointer self)
+{
+  g_return_if_fail (self != NULL);
+
+  if ((path == NULL) || (path[0] == '\0'))
+    return;
+
+  MainWindow* mw = self;
+  MainWindowPrivate* priv = main_window_get_instance_private (mw);
+
+  /* Do not add the same game twice. */
+  if (main_window_favorite_exists (mw, path))
+    return;
+
+  g_ptr_array_add (priv->favorites, g_strdup (path));
+
+  main_window_favorites_refresh (mw, FALSE);
+}
+
+
+static void
+main_window_paned_list_favorite_remove (PanedList* sender,
+                                        const gchar* path,
+                                        gpointer self)
+{
+  g_return_if_fail (self != NULL);
+
+  if (path == NULL)
+    return;
+
+  MainWindow* mw = self;
+  MainWindowPrivate* priv = main_window_get_instance_private (mw);
+
+  for (guint i = 0; i < priv->favorites->len; i++)
+  {
+    if (g_strcmp0 ((const gchar*) g_ptr_array_index (priv->favorites, i), path) == 0)
+    {
+      g_ptr_array_remove_index (priv->favorites, i);
+      main_window_favorites_refresh (mw, TRUE);
+      return;
+    }
+  }
+}
+
+
+static GtkNotebook*
+main_window_find_notebook (GtkWidget* widget)
+{
+  g_return_val_if_fail (widget != NULL, NULL);
+
+  if (GTK_IS_NOTEBOOK (widget))
+    return (GtkNotebook*) widget;
+
+  if (GTK_IS_CONTAINER (widget))
+  {
+    GList* children = gtk_container_get_children ((GtkContainer*) widget);
+    GList* it = NULL;
+    GtkNotebook* notebook = NULL;
+
+    for (it = children; (it != NULL) && (notebook == NULL); it = it->next)
+      notebook = main_window_find_notebook ((GtkWidget*) it->data);
+
+    g_list_free (children);
+
+    return notebook;
+  }
+
+  return NULL;
+}
+
+
+static void main_window_focus_changed (GtkWidget* sender, gboolean in, gpointer self);
+
+
+static void
+main_window_notebook_switch_page (GtkNotebook* sender,
+                                  GtkWidget* page,
+                                  guint page_num,
+                                  gpointer self)
+{
+  g_return_if_fail (self != NULL);
+
+  MainWindowPrivate* priv = main_window_get_instance_private ((MainWindow*) self);
+
+  if ((gint) page_num == priv->favorites_page)
+    main_window_favorites_refresh ((MainWindow*) self, TRUE);
+}
+
+
+static void
+main_window_add_favorites_tab (MainWindow* self)
+{
+  g_return_if_fail (self != NULL);
+
+  MainWindowPrivate* priv = main_window_get_instance_private (self);
+
+  priv->notebook = main_window_find_notebook ((GtkWidget*) self);
+
+  if (priv->notebook == NULL)
+    return;
+
+  GtkWidget* box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_container_set_border_width ((GtkContainer*) box, 4);
+
+  GtkWidget* hint = gtk_label_new ("Right-click a game in the Game List to add it to Favorites.");
+  gtk_widget_set_halign (hint, GTK_ALIGN_START);
+  gtk_widget_set_margin_start (hint, 4);
+  gtk_widget_set_margin_bottom (hint, 4);
+  gtk_style_context_add_class (gtk_widget_get_style_context (hint), "dim-label");
+  gtk_box_pack_start ((GtkBox*) box, hint, FALSE, FALSE, 0);
+
+  priv->favorites_list = paned_list_new ();
+  paned_list_set_favorites_mode (priv->favorites_list, TRUE);
+
+  g_signal_connect_object (priv->favorites_list, "item-selected", (GCallback) main_window_paned_list_item_selected, self, 0);
+  g_signal_connect_object (priv->favorites_list, "launched", (GCallback) main_window_paned_list_launched, self, 0);
+  g_signal_connect_object (priv->favorites_list, "focus-changed", (GCallback) main_window_focus_changed, self, 0);
+  g_signal_connect_object (priv->favorites_list, "favorite-remove", (GCallback) main_window_paned_list_favorite_remove, self, 0);
+
+  gtk_box_pack_start ((GtkBox*) box, (GtkWidget*) priv->favorites_list, TRUE, TRUE, 0);
+
+  GtkWidget* label = gtk_label_new ("Favorites");
+  gtk_notebook_insert_page (priv->notebook, box, label, 1);
+  priv->favorites_page = gtk_notebook_page_num (priv->notebook, box);
+
+  g_signal_connect_object (priv->notebook, "switch-page", (GCallback) main_window_notebook_switch_page, self, 0);
+
+  gtk_widget_show_all (box);
+}
+
+
+static PanedList*
+main_window_active_list (MainWindow* self)
+{
+  MainWindowPrivate* priv = main_window_get_instance_private (self);
+
+  if ((priv->notebook != NULL) &&
+      (priv->favorites_list != NULL) &&
+      (gtk_notebook_get_current_page (priv->notebook) == priv->favorites_page))
+    return priv->favorites_list;
+
+  return priv->panedlist;
 }
 
 
@@ -378,28 +672,6 @@ main_window_process_write_emu_log (MedProcess* sender,
 
   logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_EMU, line);
 }
-
-
-#ifdef G_OS_WIN32
-static gchar*
-main_window_exe_dialog (MainWindow* self,
-                        const gchar* msg)
-{
-  g_return_val_if_fail (self != NULL, 0);
-  g_return_val_if_fail (msg != NULL, 0);
-
-  GtkWidget* dialog = gtk_message_dialog_new ((GtkWindow*) self, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_NONE, "%s", msg);
-  gtk_dialog_add_buttons ((GtkDialog*) dialog, "Yes", 1, "No", 0, NULL);
-
-  gint result = gtk_dialog_run ((GtkDialog*) dialog);
-  gtk_widget_destroy (dialog);
-
-  if (result == 1)
-    return select_path ((GtkWidget*) self, TRUE);
-
-  return NULL;
-}
-#endif
 
 
 static void
@@ -434,29 +706,36 @@ main_window_process_exec_emu_ended (MedProcess* sender,
 
 #ifdef G_OS_WIN32
   gchar* string = NULL;
-  gchar* txt = g_strconcat (priv->med_process->MedBaseDir, "\\stdout.txt", NULL);
+  gchar* wpath = win32_get_process_directory ();
+  gchar* txt = (wpath != NULL) ? g_strconcat (wpath, "\\stdout.txt", NULL) : NULL;
 
-  if (g_file_get_contents(txt, &string, NULL, NULL))
+  if ((txt != NULL) && g_file_get_contents(txt, &string, NULL, NULL))
   {
     logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_EMU, string);
     g_free (string);
   }
 
   g_free (txt);
-#else
+  g_free (wpath);
+#endif
+
   if (status != 0)
   {
     gchar* last_line;
     gchar* err_msg;
 
     last_line = logbook_get_last_line (priv->logbook);
-    err_msg = g_strconcat ("Mednafen error:\n  ", last_line, NULL);
+
+    if ((last_line == NULL) || (last_line[0] == '\0'))
+      err_msg = g_strdup ("Mednafen stopped with an error.\n  The emulator did not write an error message.");
+    else
+      err_msg = g_strconcat ("Mednafen error:\n  ", last_line, NULL);
+
     main_window_show_error (mw, err_msg);
 
     g_free (err_msg);
     g_free (last_line);
   }
-#endif
 
   const gchar* action = med_widget_get_value ((MedWidget*) priv->preferences->action_launch);
 
@@ -467,8 +746,24 @@ main_window_process_exec_emu_ended (MedProcess* sender,
 
   main_window_set_all_sensitive (mw, TRUE, priv->show_tooltips);
 
+  if (priv->input_profiles != NULL)
+    input_profiles_snapshot_base (priv->input_profiles);
+
   med_process_read_conf (priv->med_process);
+
+  if (priv->input_profiles != NULL)
+  {
+    input_profiles_rebase (priv->input_profiles);
+    input_profiles_set_suspended (priv->input_profiles, TRUE);
+  }
+
   main_window_set_all_values (mw, (GtkWidget*)mw);
+
+  if (priv->input_profiles != NULL)
+  {
+    input_profiles_set_suspended (priv->input_profiles, FALSE);
+    input_profiles_refresh_ui (priv->input_profiles);
+  }
 
   logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, "End of execution caught\n");
 }
@@ -563,7 +858,8 @@ main_window_preferences_show_systems (PreferencesWindow* sender,
 
   model = gtk_tree_model_filter_get_model (priv->systems_filter);
 
-  gtk_tree_model_get_iter_first (model, &iter);
+  if (!gtk_tree_model_get_iter_first (model, &iter))
+    return;
 
   while (TRUE)
   {
@@ -633,6 +929,9 @@ main_window_selection_changed (GtkTreeSelection* sender, gpointer self)
       new = (GtkWidget*)gtk_builder_get_object (ui, "sysbox");
       emb = priv->emb_sys;
 
+      if (priv->input_profiles != NULL)
+        input_profiles_detach_ui (priv->input_profiles);
+
       if (priv->sysui)
       {
         old = (GtkWidget*)gtk_builder_get_object (priv->sysui, "sysbox");
@@ -660,6 +959,9 @@ main_window_selection_changed (GtkTreeSelection* sender, gpointer self)
     if (new)
       gtk_box_pack_start (emb, new, TRUE, TRUE, 0);
 
+    if ((emb == priv->emb_sys) && (new != NULL) && (priv->input_profiles != NULL))
+      input_profiles_attach_ui (priv->input_profiles, new, item);
+
     g_free (uipath);
     g_free (item);
 
@@ -676,7 +978,12 @@ main_window_menu_hide_screens (GtkCheckMenuItem *checkmenuitem, gpointer self)
   MainWindow* mw = self;
   MainWindowPrivate* priv = main_window_get_instance_private (mw);
 
-  paned_list_show_screens (priv->panedlist, gtk_check_menu_item_get_active (checkmenuitem));
+  gboolean active = gtk_check_menu_item_get_active (checkmenuitem);
+
+  paned_list_show_screens (priv->panedlist, active);
+
+  if (priv->favorites_list != NULL)
+    paned_list_show_screens (priv->favorites_list, active);
 }
 
 
@@ -727,7 +1034,7 @@ save_mods (GKeyFile *key, GHashTable* tab)
   while (g_hash_table_iter_next (&iter, &command, &value))
   {
     gchar* com = (gchar*)command;
-    if (com[0] == '-')
+    if ((com[0] == '-') && (value != NULL))
       g_key_file_set_string(key, "EMU", (gchar*)command, (gchar*)value);
   }
 }
@@ -762,6 +1069,7 @@ main_window_save_settings (MainWindow* self)
   gsize size;
   gchar** dirs = path_combo_box_get_dirs (priv->pathbox, &size);
   g_key_file_set_string_list (key, "GUI", "Dirs", (const gchar* const*) dirs, size);
+  g_key_file_set_integer (key, "GUI", "DirsFormat", 2);
   g_strfreev (dirs);
 
   g_key_file_set_integer (key, "GUI", "ActiveDir", gtk_combo_box_get_active (priv->pathbox->combo));
@@ -788,8 +1096,16 @@ main_window_save_settings (MainWindow* self)
     g_free (recent_key);
   }
 
+  if (priv->favorites->len > 0)
+    g_key_file_set_string_list (key, "GUI", "Favorites",
+                                (const gchar* const*) priv->favorites->pdata,
+                                priv->favorites->len);
+
   g_slist_foreach (priv->preferences->list, (GFunc) save_preflist_func, key);
   save_mods (key, priv->med_process->table);
+
+  if (priv->input_profiles != NULL)
+    input_profiles_save (priv->input_profiles, key);
 
 #ifdef G_OS_WIN32
   gint theme = gtk_combo_box_get_active (GTK_COMBO_BOX(priv->preferences->change_theme));
@@ -798,8 +1114,6 @@ main_window_save_settings (MainWindow* self)
   GtkAdjustment *adj = gtk_spin_button_get_adjustment (priv->preferences->change_font);
   gint fsize = (gint)gtk_adjustment_get_value (adj);
   g_key_file_set_integer (key, "GUI", "FontSize", fsize);
-
-  g_key_file_set_string (key, "GUI", "MedBaseDir", priv->med_process->MedBaseDir);
 
   gchar* conf_path = win32_get_process_directory ();
 #else
@@ -816,6 +1130,13 @@ main_window_save_settings (MainWindow* self)
     }
   }
 #endif
+
+  if (conf_path == NULL)
+  {
+    main_window_show_error (self, "Configuration directory not found!\n");
+    g_key_file_free (key);
+    return;
+  }
 
   gchar* conf_path_full = g_strconcat (conf_path, G_DIR_SEPARATOR_S, "mednaffe.conf", NULL);
   g_free (conf_path);
@@ -873,9 +1194,8 @@ main_window_launch_clicked (GtkButton* sender,
   g_return_if_fail (self != NULL);
 
   MainWindow* mw = self;
-  MainWindowPrivate* priv = main_window_get_instance_private (mw);
 
-  paned_list_request_launch (priv->panedlist);
+  paned_list_request_launch (main_window_active_list (mw));
 }
 
 
@@ -907,7 +1227,7 @@ main_window_menu_activate_recent (GtkMenuItem* sender,
 {
   g_return_if_fail (self != NULL);
   g_return_if_fail (sender != NULL);
-
+  
   MainWindow* mw = self;
   MainWindowPrivate* priv = main_window_get_instance_private (mw);
 
@@ -971,16 +1291,23 @@ static void
 load_mods (GKeyFile* key, GHashTable* tab)
 {
   gchar** commands = g_key_file_get_keys (key, "EMU", NULL, NULL);
+
+  if (commands == NULL)
+    return;
+
   gint i = 0;
 
   while (commands[i])
   {
     gchar* value = g_key_file_get_string (key, "EMU", commands[i], NULL);
-    g_hash_table_insert (tab, commands[i], value);
+
+    if (value != NULL)
+      g_hash_table_insert (tab, g_strdup (commands[i]), value);
+
     i++;
   }
 
-  g_free (commands);
+  g_strfreev (commands);
 }
 
 
@@ -998,6 +1325,50 @@ load_preflist_func (gconstpointer data, gpointer self)
 
 
 static void
+main_window_find_treeviews (GtkWidget* widget,
+                            GtkTreeModel* systems_model,
+                            GtkTreeView** glob_tree,
+                            GtkTreeView** sys_tree)
+{
+  if (GTK_IS_TREE_VIEW (widget))
+  {
+    GtkTreeView* view = (GtkTreeView*) widget;
+    GtkTreeModel* model = gtk_tree_view_get_model (view);
+
+    if (model == systems_model)
+      *sys_tree = view;
+    else if (*glob_tree == NULL)
+      *glob_tree = view;
+  }
+
+  if (GTK_IS_CONTAINER (widget))
+  {
+    GList* children = gtk_container_get_children ((GtkContainer*) widget);
+    GList* it = NULL;
+
+    for (it = children; it != NULL; it = it->next)
+      main_window_find_treeviews ((GtkWidget*) it->data, systems_model, glob_tree, sys_tree);
+
+    g_list_free (children);
+  }
+}
+
+
+static void
+main_window_select_first (GtkTreeView* view)
+{
+  if (view == NULL)
+    return;
+
+  GtkTreeModel* model = gtk_tree_view_get_model (view);
+  GtkTreeIter iter;
+
+  if ((model != NULL) && (gtk_tree_model_get_iter_first (model, &iter)))
+    gtk_tree_selection_select_iter (gtk_tree_view_get_selection (view), &iter);
+}
+
+
+static void
 main_window_load_settings (MainWindow* self)
 {
   MainWindowPrivate* priv = main_window_get_instance_private (self);
@@ -1011,6 +1382,16 @@ main_window_load_settings (MainWindow* self)
 
 #ifdef G_OS_WIN32
   gchar* dir = win32_get_process_directory ();
+
+  if (dir == NULL)
+  {
+    g_key_file_free (key);
+    gtk_widget_show ((GtkWidget*) self);
+    main_window_select_first (priv->glob_tree);
+    main_window_select_first (priv->sys_tree);
+    return;
+  }
+
   gchar* conf_path = g_strconcat (dir, "\\mednaffe.conf", NULL);
   g_free(dir);
 #else
@@ -1021,7 +1402,10 @@ main_window_load_settings (MainWindow* self)
 
   if (!valid)
   {
+    g_key_file_free (key);
     gtk_widget_show ((GtkWidget*) self);
+    main_window_select_first (priv->glob_tree);
+    main_window_select_first (priv->sys_tree);
     return;
   }
 
@@ -1029,6 +1413,9 @@ main_window_load_settings (MainWindow* self)
 
   if (g_key_file_has_group (key, "EMU"))
     load_mods(key, priv->med_process->table);
+
+  if (priv->input_profiles != NULL)
+    input_profiles_load (priv->input_profiles, key);
 
   if (gtk_toggle_button_get_active ((GtkToggleButton*) priv->preferences->win_size))
   {
@@ -1074,12 +1461,22 @@ main_window_load_settings (MainWindow* self)
 
 #endif
 
-  gsize size;
+  gsize size = 0;
   gchar** dirs = g_key_file_get_string_list (key, "GUI", "Dirs", &size, NULL);
-  path_combo_box_set_dirs (priv->pathbox, dirs, size);
+  gint dirs_format = g_key_file_get_integer (key, "GUI", "DirsFormat", NULL);
+  path_combo_box_set_dirs (priv->pathbox, dirs, size, dirs_format >= 2);
 
   gint active = g_key_file_get_integer (key, "GUI", "ActiveDir", NULL);
   gtk_combo_box_set_active (priv->pathbox->combo, active);
+
+  if (gtk_combo_box_get_active (priv->pathbox->combo) < 0)
+  {
+    GtkTreeModel* model = gtk_combo_box_get_model (priv->pathbox->combo);
+    GtkTreeIter iter;
+
+    if (gtk_tree_model_get_iter_first (model, &iter))
+      gtk_combo_box_set_active_iter (priv->pathbox->combo, &iter);
+  }
 
   g_strfreev(dirs);
 
@@ -1095,6 +1492,22 @@ main_window_load_settings (MainWindow* self)
       break;
   }
 
+  gsize favorites_size = 0;
+  gchar** favorites = g_key_file_get_string_list (key, "GUI", "Favorites", &favorites_size, NULL);
+
+  for (gsize i = 0; i < favorites_size; i++)
+  {
+    /* Drop favorites whose game file no longer exists. */
+    if ((favorites[i] != NULL) && (favorites[i][0] != '\0') &&
+        (g_file_test (favorites[i], G_FILE_TEST_IS_REGULAR)) &&
+        (!main_window_favorite_exists (self, favorites[i])))
+      g_ptr_array_add (priv->favorites, g_strdup (favorites[i]));
+  }
+
+  g_strfreev (favorites);
+
+  main_window_favorites_refresh (self, FALSE);
+
   priv->navup = g_key_file_get_string (key, "GUI", "MoveUp", NULL);
   priv->navdown = g_key_file_get_string (key, "GUI", "MoveDown", NULL);
   priv->navpageup = g_key_file_get_string (key, "GUI", "MovePageUp", NULL);
@@ -1104,6 +1517,9 @@ main_window_load_settings (MainWindow* self)
   priv->navlaunch = g_key_file_get_string (key, "GUI", "LaunchGame", NULL);
 
   g_key_file_free (key);
+
+  main_window_select_first (priv->glob_tree);
+  main_window_select_first (priv->sys_tree);
 }
 
 
@@ -1123,19 +1539,19 @@ main_window_joy_event (MedListJoy* sender,
     return;
 
   if (g_strcmp0 (value, priv->navdown) == 0)
-    paned_list_selection_nav (priv->panedlist, 1, GTK_MOVEMENT_DISPLAY_LINES);
+    paned_list_selection_nav (main_window_active_list ((MainWindow*) self), 1, GTK_MOVEMENT_DISPLAY_LINES);
   else if (g_strcmp0 (value, priv->navup) == 0)
-    paned_list_selection_nav (priv->panedlist, -1, GTK_MOVEMENT_DISPLAY_LINES);
+    paned_list_selection_nav (main_window_active_list ((MainWindow*) self), -1, GTK_MOVEMENT_DISPLAY_LINES);
   else if (g_strcmp0 (value, priv->navpagedown) == 0)
-    paned_list_selection_nav (priv->panedlist, 1, GTK_MOVEMENT_PAGES);
+    paned_list_selection_nav (main_window_active_list ((MainWindow*) self), 1, GTK_MOVEMENT_PAGES);
   else if (g_strcmp0 (value, priv->navpageup) == 0)
-    paned_list_selection_nav (priv->panedlist, -1, GTK_MOVEMENT_PAGES);
+    paned_list_selection_nav (main_window_active_list ((MainWindow*) self), -1, GTK_MOVEMENT_PAGES);
   else if (g_strcmp0 (value, priv->navfolderdown) == 0)
     path_combo_box_move_to_item (priv->pathbox, TRUE);
   else if (g_strcmp0 (value, priv->navfolderup) == 0)
     path_combo_box_move_to_item (priv->pathbox, FALSE);
   else if (g_strcmp0 (value, priv->navlaunch) == 0)
-    paned_list_request_launch (priv->panedlist);
+    paned_list_request_launch (main_window_active_list ((MainWindow*) self));
 }
 
 
@@ -1164,19 +1580,40 @@ main_window_preferences_hidden (GtkWidget* window, gpointer self)
     const gchar* command = med_widget_get_command ((MedWidget*)it->data);
 
     if (g_strcmp0 (command, "MoveDown") == 0)
-      priv->navdown = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navdown);
+      priv->navdown = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "MoveUp") == 0)
-      priv->navup = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navup);
+      priv->navup = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "MovePageDown") == 0)
-      priv->navpagedown = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navpagedown);
+      priv->navpagedown = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "MovePageUp") == 0)
-      priv->navpageup = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navpageup);
+      priv->navpageup = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "FolderDown") == 0)
-      priv->navfolderdown = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navfolderdown);
+      priv->navfolderdown = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "FolderUp") == 0)
-      priv->navfolderup = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navfolderup);
+      priv->navfolderup = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
     else if (g_strcmp0 (command, "LaunchGame") == 0)
-      priv->navlaunch = med_widget_get_value ((MedWidget*)it->data);
+    {
+      g_free ((gpointer) priv->navlaunch);
+      priv->navlaunch = g_strdup (med_widget_get_value ((MedWidget*)it->data));
+    }
   }
 }
 
@@ -1201,51 +1638,24 @@ main_window_start (MainWindow* self)
   logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, welcome);
   g_free (welcome);
 
-  priv->med_process = med_process_new (NULL);
+
+  priv->med_process = med_process_new ();
+
+  priv->input_profiles = input_profiles_new (priv->med_process->table);
+  med_widget_set_modified_func ((GtkWidget*) self,
+                                (MedWidgetModifiedFunc) input_profiles_widget_modified,
+                                priv->input_profiles);
 
   if (priv->med_process->MedExePath == NULL)
   {
 #ifdef G_OS_WIN32
-    GKeyFile *key = g_key_file_new();
-    gchar* dir = win32_get_process_directory();
-    gchar* conf_path = g_strconcat (dir, "\\mednaffe.conf", NULL);
-    g_free(dir);
-
-    gboolean valid = g_key_file_load_from_file (key, conf_path, G_KEY_FILE_NONE, NULL);
-    g_free (conf_path);
-
-    if (valid)
-    {
-      gchar* exepath = g_key_file_get_string (key, "GUI", "MedBaseDir", NULL);
-      g_object_unref (priv->med_process);
-      priv->med_process = med_process_new (exepath);
-    }
-
-    g_key_file_free (key);
-
-    while (priv->med_process->MedExePath == NULL)
-    {
-      gchar* test = main_window_exe_dialog(self, "Mednafen executable not found in this folder!\nDo you want select other?\n");
-      if (test)
-      {
-        g_object_unref (priv->med_process);
-        priv->med_process = med_process_new (test);
-      }
-      else
-      {
-        main_window_show_error (self, "Mednafen executable not found!\n");
-        main_window_set_all_sensitive (self, FALSE, priv->show_tooltips);
-        break;
-      }
-    }
-
+    main_window_show_error (self, "Mednafen executable not found in this folder!\n");
 #else
     main_window_show_error (self, "Mednafen executable not found in PATH!\n");
-    main_window_set_all_sensitive (self, FALSE, priv->show_tooltips);
 #endif
+    main_window_set_all_sensitive (self, FALSE, priv->show_tooltips);
   }
-
-  if (priv->med_process->MedExePath != NULL)
+  else
   {
     med_process_read_conf (priv->med_process);
 
@@ -1298,8 +1708,25 @@ main_window_finalize (GObject* obj)
 
   g_slist_free_full (priv->recent_files, g_free);
 
-  g_object_unref (priv->med_process);
-  g_object_unref (priv->listjoy);
+  if (priv->favorites != NULL)
+    g_ptr_array_free (priv->favorites, TRUE);
+
+  g_free ((gpointer) priv->navup);
+  g_free ((gpointer) priv->navdown);
+  g_free ((gpointer) priv->navpageup);
+  g_free ((gpointer) priv->navpagedown);
+  g_free ((gpointer) priv->navfolderup);
+  g_free ((gpointer) priv->navfolderdown);
+  g_free ((gpointer) priv->navlaunch);
+
+  if (priv->input_profiles != NULL)
+    input_profiles_free (priv->input_profiles);
+
+  if (priv->med_process != NULL)
+    g_object_unref (priv->med_process);
+
+  if (priv->listjoy != NULL)
+    g_object_unref (priv->listjoy);
 
   if (priv->sysui)
     g_object_unref (priv->sysui);
@@ -1341,6 +1768,11 @@ main_window_new (GtkApplication* app)
   g_signal_connect_object (priv->panedlist, "launched", (GCallback) main_window_paned_list_launched, self, 0);
   gtk_box_pack_start (priv->main_box, (GtkWidget*) priv->panedlist, TRUE, TRUE, 0);
 
+  paned_list_set_favorite_check (priv->panedlist, main_window_favorite_check, self);
+  g_signal_connect_object (priv->panedlist, "favorite-add", (GCallback) main_window_paned_list_favorite_add, self, 0);
+
+  main_window_add_favorites_tab (self);
+
   GList *list = NULL;
   list = g_list_append (list, priv->panedlist);
   list = g_list_append (list, priv->pathbox);
@@ -1365,14 +1797,26 @@ main_window_init (MainWindow* self)
 {
   MainWindowPrivate* priv = main_window_get_instance_private (self);
 
+  priv->input_profiles = NULL;
   priv->globui = NULL;
   priv->sysui = NULL;
+  priv->glob_tree = NULL;
+  priv->sys_tree = NULL;
   priv->sensitive = TRUE;
   priv->show_tooltips = TRUE;
   priv->treeisfocus = FALSE;
   priv->recent_files = NULL;
+  priv->favorites_list = NULL;
+  priv->notebook = NULL;
+  priv->favorites_page = -1;
+  priv->favorites = g_ptr_array_new_with_free_func (g_free);
 
   gtk_widget_init_template (GTK_WIDGET (self));
+
+  main_window_find_treeviews ((GtkWidget*) self,
+                              (GtkTreeModel*) priv->systems_filter,
+                              &priv->glob_tree,
+                              &priv->sys_tree);
 }
 
 

@@ -76,6 +76,10 @@ med_widget_realize (GtkWidget* widget,
     {
       gchar* value;
       const gchar* command = med_widget_get_command ((MedWidget*) widget);
+
+      if (command == NULL)
+        return;
+
       gchar* command2 = g_strconcat ("-", command, NULL);
 
       if (g_hash_table_contains (table, command2))
@@ -166,14 +170,43 @@ med_widget_set_modified (MedWidget* self,
   GtkWidget *toplevel = gtk_widget_get_toplevel ((GtkWidget*) self);
   if (toplevel)
   {
+    MedWidgetModifiedFunc func = (MedWidgetModifiedFunc) g_object_get_data ((GObject*) toplevel, "med-widget-modified-func");
+    gpointer data = g_object_get_data ((GObject*) toplevel, "med-widget-modified-data");
+
+    if (func != NULL)
+    {
+      const gchar* command = med_widget_get_command (self);
+
+      if ((command != NULL) &&
+          func (self, command, med_widget_get_value (self), data))
+        return;
+    }
+
     GHashTable* table = g_object_get_data ((GObject*) toplevel, "table");
 
     if (table)
     {
-      gchar* key = g_strconcat("-", med_widget_get_command (self), NULL);
+      const gchar* command = med_widget_get_command (self);
+
+      if (command == NULL)
+        return;
+
+      gchar* key = g_strconcat("-", command, NULL);
       g_hash_table_insert (table, key, g_strdup(med_widget_get_value (self)));
     }
   }
+}
+
+
+void
+med_widget_set_modified_func (GtkWidget* toplevel,
+                              MedWidgetModifiedFunc func,
+                              gpointer user_data)
+{
+  g_return_if_fail (toplevel != NULL);
+
+  g_object_set_data ((GObject*) toplevel, "med-widget-modified-func", (gpointer) func);
+  g_object_set_data ((GObject*) toplevel, "med-widget-modified-data", user_data);
 }
 
 

@@ -87,6 +87,7 @@ FindSysFSInputDeviceByJSDev (const char* jsdev_name)
     if (!p)
     {
       printf ("Couldn't find parent input subsystem device of joystick device \"%s\".", jsdev_name);
+      free (tmp);
       return NULL;
     }
 
@@ -121,7 +122,12 @@ GetBVPV (const gchar* jsdev_name)
     FILE *fp = fopen (idpath, "r");
 
     if (fp == NULL)
+    {
+      g_free (idpath);
+      g_free (sysfs_input_dev_path);
+      free (lb);
       return 0;
+    }
 
     if (getline (&lb, &len, fp) == -1)
     {
@@ -129,6 +135,7 @@ GetBVPV (const gchar* jsdev_name)
       fclose (fp);
       g_free (idpath);
       g_free (sysfs_input_dev_path);
+      free (lb);
       return 0;
     }
 
@@ -138,6 +145,7 @@ GetBVPV (const gchar* jsdev_name)
       fclose (fp);
       g_free (idpath);
       g_free (sysfs_input_dev_path);
+      free (lb);
       return 0;
     }
 
@@ -204,7 +212,7 @@ init_joys (void)
     char aname[128];
 
    if (ioctl (fd, JSIOCGBUTTONS, &tmp) == -1)
-     printf ("Failed to get number of axes");
+     printf ("Failed to get number of buttons");
    else
      num_buttons = tmp;
 
@@ -326,7 +334,7 @@ read_joys (GSList *list)
     struct js_event e;
     ssize_t st = read (GPOINTER_TO_INT (joy->data1), &e, sizeof(e));
 
-    if ( (st == -1) || (e.value == 0) ) continue;
+    if ( (st != (ssize_t) sizeof(e)) || (e.value == 0) || (e.type & JS_EVENT_INIT) ) continue;
 
     if ((e.type == JS_EVENT_BUTTON) ||
        ((e.type == JS_EVENT_AXIS) &&

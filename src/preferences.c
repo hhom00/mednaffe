@@ -165,11 +165,21 @@ preferences_window_on_change_font_size (GtkSpinButton *sender,
   gint value = (gint)gtk_adjustment_get_value (adj);
   gchar* css = g_strdup_printf ("#gamelist {font-size:%ipx;}\n#gamelist>header {font-size:13px;}", value);
 
-  GtkCssProvider *cssProvider = gtk_css_provider_new();
-  gtk_css_provider_load_from_data (cssProvider, css, -1, NULL);
-  gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
-                               GTK_STYLE_PROVIDER(cssProvider),
-                               GTK_STYLE_PROVIDER_PRIORITY_USER);
+  PreferencesWindow* pw = self;
+
+  if (pw->font_provider == NULL)
+  {
+    GdkScreen* screen = gdk_screen_get_default ();
+
+    pw->font_provider = gtk_css_provider_new ();
+
+    if (screen != NULL)
+      gtk_style_context_add_provider_for_screen (screen,
+                                                 GTK_STYLE_PROVIDER (pw->font_provider),
+                                                 GTK_STYLE_PROVIDER_PRIORITY_USER);
+  }
+
+  gtk_css_provider_load_from_data (pw->font_provider, css, -1, NULL);
 
   g_free (css);
 
@@ -229,6 +239,16 @@ preferences_window_finalize (GObject * obj)
 {
   PreferencesWindow *self = G_TYPE_CHECK_INSTANCE_CAST (obj, preferences_window_get_type (), PreferencesWindow);
 
+  if (self->font_provider != NULL)
+  {
+    GdkScreen* screen = gdk_screen_get_default ();
+
+    if (screen != NULL)
+      gtk_style_context_remove_provider_for_screen (screen, GTK_STYLE_PROVIDER (self->font_provider));
+
+    g_object_unref (self->font_provider);
+  }
+
   g_slist_free (self->list);
 
   G_OBJECT_CLASS (preferences_window_parent_class)->finalize (obj);
@@ -261,6 +281,8 @@ preferences_window_init (PreferencesWindow * self)
 {
   g_type_ensure (med_check_button_get_type ());
   g_type_ensure (med_combo_box_get_type ());
+
+  self->font_provider = NULL;
 
   gtk_widget_init_template (GTK_WIDGET (self));
 }
